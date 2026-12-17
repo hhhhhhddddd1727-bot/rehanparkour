@@ -304,20 +304,25 @@ function skyDome(){
     }`
   }));
 }
-export function createEnvironment(scene,track,quality='high'){
+export function createEnvironment(scene,track,quality='high',{distance=0}={}){
   const group=new T.Group();scene.add(group);group.name='Jayden | district';
   const low=quality==='low',high=quality==='high',ahead=low?80:high?120:96;
-  const assets=new Map(),stat=[],dyn=[],floors=new Map(),extraFloors=[];
+  const assets=new Map(),stat=[],dyn=[],floors=new Map();
+  const infinite=track.level===0,temple=infinite||track.level===1;
+  let epoch=0,disposed=false;
+  const paletteWindow=d=>new Set([track.themeAt(d-72),track.themeAt(d+ahead+104)]);
   let rowTrack=null,rowCache=new WeakMap(),finishRow=null;
   const shiftedAnchor={x:0,y:0,z:0,yaw:0};
   const weather=grain(rand(768),128,22);
   const stone=new T.MeshLambertMaterial({vertexColors:true,map:weather});
   const lit=new T.MeshBasicMaterial({vertexColors:true});
-  const relics=createRelics(T),routes=createFloors(T);
+  const relics=createRelics(T,{temple}),routes=createFloors(T);
   const greens=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true});
-  const ready=Promise.all([relics.ready,routes.ready]).then(xx=>xx.every(Boolean));
+  const prime=paletteWindow(distance);
+  const ready=Promise.all([relics.ready,...Array.from(prime,t=>routes.get(t)?.ready??true)]).then(xx=>xx.every(Boolean));
   const carved=relics.stone.clone();carved.vertexColors=true;
-  const gorge=makeGorge({Batch,rand,stat,place,make,relics,low,high,group});
+  const gorge=temple||track.level===2||track.level===5
+    ?makeGorge({Batch,rand,stat,place,make,relics,low,high,group,drop}):null;
   const m=new T.Matrix4(),pos=new T.Vector3(),rot=new T.Quaternion(),sz=new T.Vector3();
   function make(geo,mat,layer,size=48){
     const mesh=new T.InstancedMesh(geo,mat,size);
@@ -327,6 +332,10 @@ export function createEnvironment(scene,track,quality='high'){
     // Moving pickups are much smaller and stay uncullable to avoid per-frame refits.
     mesh.frustumCulled=layer===stat;
     group.add(mesh);layer.push(mesh);return mesh;
+  }
+  function drop(mesh,layer){
+    const i=layer.indexOf(mesh);if(i!==-1)layer.splice(i,1);
+    mesh.removeFromParent();mesh.geometry.dispose();mesh.dispose();
   }
   function batch(key,layer,build){
     if(!assets.has(key)){
@@ -339,9 +348,10 @@ export function createEnvironment(scene,track,quality='high'){
       }
       if(e.i.length)a.push(make(e.output(),lit,layer));
       if(g?.i.length)a.push(make(g.output(),greens,layer));
-      assets.set(key,a);
+      assets.set(key,{layer,a,last:epoch});
     }
-    return assets.get(key);
+    const entry=assets.get(key);entry.last=epoch;
+    return entry;
   }
   function place(arr,p,dy=0,yaw=0,rz=0,size=1,rx=0){
     pos.set(p.x,(p.y||0)+dy,p.z);rot.setFromEuler(E.set(rx,p.yaw+yaw,rz,'YXZ'));sz.set(size,size,size/Math.cos(rx));
@@ -350,8 +360,7 @@ export function createEnvironment(scene,track,quality='high'){
   }
   function floor(theme){
     if(!floors.has(theme)){
-      const mat=theme===1?relics.paving:theme<=6?routes.floors[theme]:makeExpansionFloor(T,theme,atmos[theme]);
-      if(theme>=7)extraFloors.push(mat);
+      const mat=theme===1?relics.paving:theme<=6?routes.get(theme).material:makeExpansionFloor(T,theme,atmos[theme]);
       const g=new T.PlaneGeometry(8,8).rotateX(-PI*.5);
       const a=make(g,mat,stat);a.receiveShadow=high;
       floors.set(theme,[a]);
@@ -388,7 +397,28 @@ export function createEnvironment(scene,track,quality='high'){
   const moths=new T.Points(flecks,new T.PointsMaterial({size:.054,color:0xffce77,transparent:true,opacity:.74,depthWrite:false,blending:T.AdditiveBlending}));
   group.add(moths);
   let last=-10000,lastTrack=null,clock=0;
+  let swept=-1;
+  function sweep(d){
+    const retained=paletteWindow(d);
+    for(const [key,e] of assets)if(e.last+8<epoch){
+      for(const mesh of e.a)drop(mesh,e.layer);
+      // A row can still hold this entry across retries; a future draw rebuilds it.
+      e.retired=true;assets.delete(key);
+    }
+    gorge?.sweep?.(epoch);
+    if(infinite){
+      for(const theme of routes.palettes())if(!retained.has(theme)){
+        const arr=floors.get(theme);
+        if(arr?.some(m=>m.count>0))continue;
+        if(arr){for(const mesh of arr)drop(mesh,stat);floors.delete(theme);}
+        routes.drop(theme);
+      }
+    }
+  }
   function staticScene(s){
+    epoch++;
+    if(infinite)for(const theme of paletteWindow(s.distance))routes.get(theme);
+
     for(const mesh of stat)mesh.count=0;
     const ds=8*Math.floor(s.distance/8);
     const rows=s.track.rows,turns=[];
@@ -401,13 +431,13 @@ export function createEnvironment(scene,track,quality='high'){
       const theta=Math.atan((roadHeight(track,d+4)-roadHeight(track,d-4))/8);
       p.y=roadHeight(track,d);
       place(floor(theme),p,0,0,0,1,theta);
-      if(theme===1){gorge.active(d,p,theta,near);continue;}
-      place(batch('tile'+theme+'-'+v,stat,()=>tile(theme,v,!low)),p);
+      if(theme===1){gorge.active(d,p,theta,near,0,epoch);continue;}
+      place(batch('tile'+theme+'-'+v,stat,()=>tile(theme,v,!low)).a,p);
     }
     for(const corner of turns){
       const p=s.track.frame(corner.d), theme=s.track.themeAt(corner.d);
-      if(theme===1){gorge.active(corner.d,p,0,true,corner.dir);continue;}
-      place(batch('court'+theme+'-'+corner.dir,stat,()=>court(theme,corner.dir,!low)),p);
+      if(theme===1){gorge.active(corner.d,p,0,true,corner.dir,epoch);continue;}
+      place(batch('court'+theme+'-'+corner.dir,stat,()=>court(theme,corner.dir,!low)).a,p);
     }
 
     close(stat);last=ds;lastTrack=s.track;
@@ -435,7 +465,7 @@ export function createEnvironment(scene,track,quality='high'){
     mix(fog.color,0);mix(dome.material.uniforms.uLow.value,0);mix(dome.material.uniforms.uHigh.value,1);mix(dome.material.uniforms.uWarm.value,2);
     dome.position.set(center.x,0,center.z);water.position.set(center.x,-1.76,center.z);
     water.visible=theme<=6&&![1,2,5].includes(theme);
-    gorge.step(clock,center,theme);
+    gorge?.step(clock,center,theme);
     if(water.visible) water.material.color.copy(rgb([0,0x2b5349,0x427873,0x677379,0x0c1d29,0xeb5112,0x280e49][a])).lerp(rgb([0,0x2b5349,0x427873,0x677379,0x0c1d29,0xeb5112,0x280e49][b]),t);
     sun.position.set(center.x+5.5,12,center.z+8.5);sun.target.position.set(center.x,0,center.z);
     sun.color.set(0xfff4e7).lerp(rgb(p[2]),.385);
@@ -469,10 +499,12 @@ export function createEnvironment(scene,track,quality='high'){
           const anchor=track.frame(r.d,lane*2);anchor.y=baseY;
           return {lane,anchor};
         });
-        data={type,pickup,theme,mesh,placements};rowCache.set(r,data);
+        data={type,pickup,theme,model,mesh,placements};rowCache.set(r,data);
       }
       type=data.type;
-      const {pickup,theme,mesh,placements}=data;
+      const {pickup,theme,model,placements}=data;
+      if(data.mesh.retired)data.mesh=batch('row'+model+theme+(r.rare?'*':''),dyn,()=>object(model,theme,r.rare));
+      data.mesh.last=epoch;const mesh=data.mesh.a;
       for(const {lane,anchor:at} of placements){
         let anchor=at,y=0,rotation=0,roll=0,size=1;
         if(r.hazard==='lantern'&&motion)roll=.075*Math.sin(clock*5+r.id);
@@ -542,23 +574,33 @@ export function createEnvironment(scene,track,quality='high'){
       const mesh=batch('skyGem',dyn,()=>object('gem',1));
       for(const lane of gem.lanes){
         const p=track.sample(gem.d,2*lane);p.y=roadHeight(track,gem.d);
-        place(mesh,p,2.14+(motion ? .08*Math.sin(clock*4):0),motion ? .45*Math.sin(clock*3):0,motion?clock*.9:0);
+        place(mesh.a,p,2.14+(motion ? .08*Math.sin(clock*4):0),motion ? .45*Math.sin(clock*3):0,motion?clock*.9:0);
       }
     }
     const rows=track.rows,trail=Math.max(12,speed*.18);
     for(let i=firstRow(rows,x=>x-d < -trail);i<rows.length&&rows[i].d-d<=ahead;i++)draw(rows[i]);
     if(finishRow)draw(finishRow);
     close(dyn);
+    // Evict only once after both static and dynamic batches have marked use.
+    if(swept!==epoch){sweep(d);swept=epoch;}
   }
   function dispose(){
+    if(disposed)return;disposed=true;
     scene.remove(group);if(scene.fog===fog)scene.fog=null;if(scene.background===fog.color)scene.background=null;
     for(const mesh of [...stat,...dyn]){mesh.geometry.dispose();mesh.dispose();}
     sparks.material.dispose();
-    routes.destroy(); greens.dispose(); for(const mat of extraFloors){mat.map.dispose();mat.dispose();}
-    gorge.dispose();carved.dispose();relics.destroy();
+    routes.destroy();greens.dispose();
+    for(const [theme,[mesh]] of floors)if(theme>=7){mesh.material.map.dispose();mesh.material.dispose();}
+    gorge?.dispose();carved.dispose();relics.destroy();
     for(const mesh of [dome,moths,water]){mesh.geometry.dispose();mesh.material.dispose();}
     sun.shadow.dispose();weather.dispose();stone.dispose();lit.dispose();
-    assets.clear();floors.clear();
+    assets.clear();floors.clear();stat.length=dyn.length=0;rowCache=new WeakMap();finishRow=null;rowTrack=lastTrack=null;
   }
-  return {update,dispose,ready,lighting:{sun,hemi,sky:dome,fog,rimlight,water}};
+  const stats=()=>({level:track.level, disposed, palettes:routes.palettes(),
+    staticBatches:stat.length,dynamicBatches:dyn.length,
+    visibleInstances:[...stat,...dyn].reduce((n,m)=>n+m.count,0),
+    geometryBytes:[...stat,...dyn].reduce((n,m)=>n+(m.geometry.index?.array.byteLength??0)
+      +Object.values(m.geometry.attributes).reduce((b,a)=>b+(a.array?.byteLength??0),0)
+      +m.instanceMatrix.array.byteLength,0)});
+  return {update,dispose,ready,stats,lighting:{sun,hemi,sky:dome,fog,rimlight,water}};
 }

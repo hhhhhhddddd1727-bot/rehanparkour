@@ -14,6 +14,7 @@ const zhen=[
  ...LEVELS.slice(6).map(x=>[x.zh,x.en])
 ];
 const icons={
+  gallery:'M3 3h18v18H3ZM3 16l5-5 4 4 3-3 6 6M15 8h.01',
   shop:'M4 8h16l1 13H3L4 8Zm4 2V7a4 4 0 1 1 8 0v3',
   jacket:'M8 3 3 6 1 12l4 2 1-3v10h12V11l1 3 4-2-2-6-5-3-4 4-4-4Zm4 4v14',
   temple:'M2 20h20M4 16h16M6 16V8l6-5 6 5v8m-8 0v-5h4v5M3 9h18',
@@ -71,6 +72,7 @@ const scenery=k=>`<svg class="vista" viewBox="0 0 200 80" preserveAspectRatio="x
 const keymap={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'jump',ArrowDown:'slide',KeyA:'left',KeyD:'right',KeyW:'jump',KeyS:'slide',Space:'jump',KeyF:'strike',KeyG:'parry'};
 const powers=['shield','boost','magnet'];
 const word={
+  gallery:['Rehan 图鉴','Rehan Gallery'],
   levels:['选择关卡','Level Selection'],records:['排行榜','Leaderboard'],controls:['操作指南','Controls'],settings:['设置','Settings'],
   left:['向左','Left'],right:['向右','Right'],jump:['跳跃','Jump'],slide:['滑铲','Slide'],
   strike:['出击','Strike'],parry:['格挡','Parry'],
@@ -100,7 +102,7 @@ function readSave(){
 
 export function createUI(callbacks){
   const wallet=createWallet();
-  let selected=wallet.equipped;
+  let selected=wallet.equipped,claiming=false;
   const root=document.getElementById('ui'), data=readSave(), opts=data.settings;
   const audio=createAudio(opts), handlers=new AbortController();
   const on=(el,name,fn,passive=false)=>el.addEventListener(name,fn,{passive,signal:handlers.signal});
@@ -139,7 +141,7 @@ export function createUI(callbacks){
         <div class="menu-actions">
           ${BTN('play',`<span><strong>${t('关卡模式','Level Mode')}</strong><small>${pad(data.unlocked)} / ${title(data.unlocked)}</small></span>${ico('arrow')}`,'cta gold level-cta','play')}
           ${BTN('infinite',`<strong>${title(0)}</strong>${ico('arrow')}`,'cta dark','infinite')}
-          <nav class="mini">${['levels','records','controls','settings'].map(k=>BTN(k,`<span>${k==='levels'?t('选关','Levels'):k==='records'?t('排行','Records'):k==='controls'?t('操作','Controls'):L(k)}</span>`,'',k,'',`aria-label="${L(k)}"`)).join('')}</nav>
+          <nav class="mini">${['levels','gallery','records','controls','settings'].map(k=>BTN(k,`<span>${k==='gallery'?t('图鉴','Gallery'):k==='levels'?t('选关','Levels'):k==='records'?t('排行','Records'):k==='controls'?t('操作','Controls'):L(k)}</span>`,'',k,'',`aria-label="${L(k)}"`)).join('')}</nav>
           ${storageNote()}
         </div>
       </div>
@@ -166,7 +168,9 @@ export function createUI(callbacks){
       <div class="wardrobe">
         <div class="collection"><span>REHAN</span><b>${skins.filter(s=>wallet.owns(s.id)).length} / ${skins.length}</b></div>
         <div class="outfits">${skins.map(s=>BTN('preview',`
-          <span class="swatch" style="--fabric:${s.swatch}">${ico('jacket')}</span>
+          <span class="swatch" style="--fabric:${s.swatch}">${s.model
+            ? `<img src="./assets/shop/${s.model}.webp" width="176" height="176" alt="" decoding="async">`
+            : ico('jacket')}</span>
           <strong>${t(...s.name)}</strong>
           <small>${wallet.equipped===s.id?ico('check')+t('已装备','Equipped'):wallet.owns(s.id)?t('已拥有','Owned'):ico('coin')+number(s.price)}</small>`,
           'outfit','',s.id,`aria-pressed="${id===s.id}"`)).join('')}</div>
@@ -174,7 +178,20 @@ export function createUI(callbacks){
         <p role="status">${wallet.persistent?t('跑酷收集金币，皮肤和金币保存在此浏览器。','Collect coins on runs. Skins and coins are saved in this browser.'):t('无法保存，关闭后将丢失进度。','Storage unavailable. Purchases last only this session.')}</p>
       </div>
     </section>`);
-    callbacks.skin?.(id,true);
+    const preview=callbacks.skin?.(id,true);
+    if(preview&&item.model){
+      const status=document.createElement('span');
+      status.className='outfit-preview-status';
+      status.setAttribute('role','status');
+      status.textContent=t('正在加载皮肤模型…','Loading outfit model…');
+      root.querySelector('.store').append(status);
+      const finish=ok=>{
+        if(!status.isConnected)return;
+        if(ok)status.remove();
+        else status.textContent=t('3D 预览暂不可用，仍可查看皮肤图。','3D preview unavailable. The outfit card still shows the skin.');
+      };
+      Promise.resolve(preview).then(finish,()=>finish(false));
+    }
     root.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
   }
   function levels(){
@@ -183,6 +200,34 @@ export function createUI(callbacks){
       return BTN('stage',`${scenery(i)}<span>${pad(i)}</span><strong>${title(i)}</strong>
         ${lock?ico('lock'):stars(data.stages[i]?.stars||0)}`,'stage-card','',i,lock?`disabled aria-label="${title(i)} · ${t('未解锁','Locked')}"`:'');
     }).join('')}</div><p class="body-note">${t('通关可开启下一关。达成一项得一星：完成、无伤且不续关、收集 60% 金币。','Reach the finish to unlock the next stage. Earn one star each for finishing, no hits or retries, and collecting 60% of coins.')}</p>`);
+  }
+  const photoPath=i=>'./assets/loading/portraits/photo-'+pad(i)+'.webp';
+  function gallery(){
+    wallet.refresh();
+    const photos=new Set(wallet.pictures);
+    const claimed=wallet.collectionRewardClaimed;
+    const completion=t(`已收集 ${photos.size} / ${LEVELS.length}`,`${photos.size} / ${LEVELS.length} collected`);
+    const reward=claimed?t('已领取 200 金币','200 coins claimed'):t('领取 200 金币','Claim 200 coins');
+    panel('gallery',t('Rehan 图鉴','Rehan Gallery'),`
+      <div class="gallery-reward">
+        <div><strong role="status">${completion}</strong><p>${t('进入新关卡即可收集加载画面中的照片。集齐后奖励 200 金币。','Open a new stage to collect its loading photo. Collect every picture for 200 coins.')}</p></div>
+        ${BTN('gallery-reward',reward,'gallery-claim',claimed?'check':'coin','',wallet.canClaimCollectionReward&&!claiming?'':'disabled')}
+      </div>
+      <div class="gallery-grid">${LEVELS.map(({level:i})=>{
+        const owned=photos.has(i);
+        return BTN('gallery-photo',`<span class="gallery-frame">${owned?`<img src="${photoPath(i)}" alt="" loading="lazy" decoding="async">`:ico('lock')}</span>
+          <strong><small>${pad(i)}</small> ${title(i)}</strong>`,'gallery-tile','',i,owned?'':`disabled aria-label="${title(i)} · ${t('尚未收集','Not collected')}"`);
+      }).join('')}</div>`);
+  }
+  function galleryPhoto(i){
+    if(!Number.isInteger(i)||i<1||i>LEVELS.length||!wallet.pictures.includes(i))return;
+    panel('gallery-photo',title(i),`<figure class="gallery-large"><img src="${photoPath(i)}" alt="${t('Rehan 的关卡照片','Rehan’s stage photo')}" decoding="async"></figure>`,'gallery');
+  }
+  async function claimGallery(){
+    if(claiming||screen!=='gallery'||!wallet.canClaimCollectionReward)return;
+    claiming=true;root.querySelector('[data-action="gallery-reward"]').disabled=true;
+    try{if(await wallet.claimCollectionReward())audio.play('reward');}
+    finally{claiming=false;if(screen==='gallery')gallery();}
   }
   const toggle=(key,label)=>BTN(key,`<span>${label}</span><span class="switch"><i></i></span>`,'setting','','',`role="switch" aria-checked="${opts[key]}"`);
   function settings(){
@@ -368,6 +413,31 @@ export function createUI(callbacks){
     if(!Number.isInteger(i)||i<0||i>data.unlocked)return;
     current=i;sim=null;stored=false;renderHUD();audio.play('start');callbacks.start(i);
   }
+  function loadingLevel(i){
+    current=i;
+    swap('stage-loading',`<section class="stage-loading" aria-labelledby="stage-load-title" aria-busy="true">
+      <img class="stage-loading-art" src="./assets/loading/stage-${String(i).padStart(2,'0')}.webp" alt="" decoding="async" fetchpriority="high">
+      <div class="stage-loading-shade"></div>
+      ${i?`<figure class="stage-loading-memory"><img src="${photoPath(i)}" alt="${t('Rehan 的关卡照片','Rehan’s stage photo')}" decoding="async" fetchpriority="high"><figcaption>${t('图鉴','PHOTO')} ${pad(i)} / ${LEVELS.length}</figcaption></figure>`:''}
+      <div class="stage-loading-card">
+        <span class="stage-loading-chapter">${i?t('关卡','STAGE')+' '+pad(i):t('无尽模式','INFINITE MODE')}</span>
+        <h2 id="stage-load-title" tabindex="-1">${title(i)}</h2>
+        <div class="stage-loading-progress" role="status"><i></i>${t('正在载入赛道…','Preparing the course…')}</div>
+        ${BTN('menu',t('返回菜单','Back to menu'),'stage-loading-back','')}
+      </div>
+    </section>`);
+    const images=[...root.querySelectorAll('.stage-loading img')];
+    return Promise.all(images.map(art=>art.decode().catch(()=>{(art.closest('figure')??art).hidden=true})));
+  }
+  function loadingHome(){
+    swap('loading',`<div class="boot-logo" role="status">${badge}<b>RehanParkour</b><i></i></div>`);
+  }
+  function loadingLevelError(i){
+    current=i;
+    previous='menu';
+    panel('stage-load-error',t('赛道无法载入','Couldn’t load the course'),`<p class="intro" role="alert">${t('请重试，或返回菜单选择其他赛道。','Try again, or return to the menu for another course.')}</p>
+      <div class="stack">${BTN('restart',t('重试','Try again'),'cta gold','play')}${BTN('menu',t('返回菜单','Back to menu'),'','')}</div>`);
+  }
   function resume(){
     if(screen!=='running')renderHUD();
   }
@@ -483,8 +553,9 @@ export function createUI(callbacks){
 
   function back(){
     if(screen==='touch-edit'){touchDrag=null;settings();}
+    else if(screen==='gallery-photo')gallery();
     else if(screen==='paused')callbacks.resume();
-    else if(screen==='results')callbacks.menu();
+    else if(['results','stage-loading','stage-load-error'].includes(screen))callbacks.menu();
     else if(previous==='paused'){screen='running';pause()}
     else showMenu();
   }
@@ -514,6 +585,9 @@ export function createUI(callbacks){
         }
         break;
       case 'levels':levels();break;
+      case 'gallery':if(screen==='menu'||screen==='gallery-photo')gallery();break;
+      case 'gallery-photo':if(screen==='gallery')galleryPhoto(Number(value));break;
+      case 'gallery-reward':void claimGallery();break;
       case 'records':records();break;
       case 'board':board=Number(value)===1?1:0;records();break;
       case 'controls':controls();break;
@@ -548,7 +622,7 @@ export function createUI(callbacks){
     if(k==='Escape'||k==='KeyP'&&(screen==='running'||screen==='paused')){
       if(['menu','loading','error'].includes(screen))return;
       e.preventDefault();if(e.repeat)return;
-      if(screen==='running')callbacks.pause();else back();
+      if(screen==='running')callbacks.pause();else if(screen==='stage-loading'||screen==='stage-load-error')callbacks.menu();else back();
     }else if(screen==='running'&&keymap[k]){
       e.preventDefault();if(!e.repeat)steer(keymap[k]);
     }else if(!e.repeat&&(k==='Enter'||k==='Space')&&!e.target.closest?.('button')){
@@ -597,7 +671,8 @@ export function createUI(callbacks){
     get equipped(){return wallet.equipped},
     get settings(){return {...opts}},
     get screen(){return screen},
-    ready:showMenu, pause, resume, menu:showMenu, hud, event, finish,
+    ready:showMenu, pause, resume, menu:showMenu, loadingHome, loadingLevel, loadingLevelError, hud, event, finish,
+    collectPicture(i){if(i>0&&wallet.collectPicture(i))say(t('新照片已加入图鉴','New photo added to the gallery'),2100);},
     error(msg){panel('error',L('error'),'<p id="boot-error" role="alert"></p>','');root.querySelector('#boot-error').textContent=msg},
     dispose(){handlers.abort();audio.dispose();clearTimeout(toastTimer);clearTimeout(blinkTimer);root.replaceChildren()}
   };

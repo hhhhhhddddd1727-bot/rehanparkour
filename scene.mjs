@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {createEnvironment} from './environment.mjs';
 import {roadHeight} from './grade.mjs';
-import {createTrack} from './levels.mjs';
 import {skinById} from './skins.mjs';
 
 const PI=Math.PI, sin=Math.sin, cos=Math.cos;
@@ -14,12 +13,12 @@ const wrap=a=>Math.atan2(sin(a),cos(a));
 const fade=(dt,f)=>1-Math.exp(-f*dt);
 const vec=()=>new THREE.Vector3();
 const place=(out,p,dx,y,dz)=>out.set(p.x+dx*cos(p.yaw)+dz*sin(p.yaw), p.y+y, p.z-dx*sin(p.yaw)+dz*cos(p.yaw));
-const names=['rehan','jayden','jayden-menu'];
+const names=['rehan','jayden'];
 const loops=new Set(['Idle','Run','Charge']);
 const clips=['Idle','Run','Jump','Slide','Turn','Stumble','Fall','Capture','Slam','Roar','Charge','Shield'];
 
-function release(root){
-  const parts=new Set();
+function release(root,closeImages=false){
+  const parts=new Set(),images=new Set();
   root.traverse(o=>{
     if(o.geometry)parts.add(o.geometry);
     if(o.skeleton)parts.add(o.skeleton);
@@ -27,7 +26,11 @@ function release(root){
       parts.add(m);for(const k in m)if(m[k]?.isTexture)parts.add(m[k]);
     }
   });
-  for(const x of parts)x.dispose();
+  for(const x of parts){
+    if(closeImages&&x.isTexture&&typeof x.image?.close==='function')images.add(x.image);
+    x.dispose();
+  }
+  for(const img of images)img.close();
   root.removeFromParent();
 }
 
@@ -284,8 +287,8 @@ class Cast {
   reset(){
     this.mixer.stopAllAction();this.current='';this.active=null;
   }
-  dispose(){
-    this.reset();this.mixer.uncacheRoot(this.model);release(this.root);
+  dispose(closeImages=false){
+    this.reset();this.mixer.uncacheRoot(this.model);release(this.root,closeImages);
   }
 }
 
@@ -372,27 +375,101 @@ export async function createView(canvas,quality='high'){
   world.background=new THREE.Color(0x213134);
   const fill=new THREE.PointLight(0xffede2,6.2,10,1.8);world.add(fill);
   const trail=new Trail(world);
-  let env=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
+  let env=null,envSlot=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
+  let prepareEpoch=0;
   let heading=0,focusX=0,life=true,open=false,tension=0,roll=0,ripple=0;
   let frozenState=null,lastDpr=0;
   const cameraPos=vec(),focus=vec(),a=vec(),b=vec(),origin=vec();
   const cutFrom=vec(),aimFrom=vec();
   let fovFrom=54;
   const actors={},load=new GLTFLoader();
-  let crouch=null;
-  const missing=()=>names.filter(n=>n==='jayden-menu'?!crouch:!actors[n]);
+  let crouch=null,poseTimer=0,poseAbort=null,poseEpoch=0,busyPose=false,homeVisible=false;
+  const missing=()=>names.filter(n=>!actors[n]);
+  const poseUrl=new URL('./assets/characters/jayden-menu.glb',import.meta.url);
+  function leaveHome(unload=false){
+    homeVisible=false;poseEpoch++;
+    clearTimeout(poseTimer);poseTimer=0;
+    poseAbort?.abort();poseAbort=null;busyPose=false;
+    if(unload&&crouch){release(crouch,true);crouch=null}
+  }
+  function maybeLoadMenuPose(){
+    if(crouch||poseTimer||busyPose||document.hidden)return;
+    const token=poseEpoch;
+    const current=()=>life&&token===poseEpoch&&homeVisible&&envSlot?.menu;
+    poseTimer=setTimeout(async()=>{
+      poseTimer=0;if(!current()||document.hidden)return;
+      busyPose=true;
+      const abort=poseAbort=new AbortController();
+      try{
+        const res=await fetch(poseUrl,{signal:abort.signal});
+        if(!res.ok)throw Error('HTTP '+res.status);
+        const bytes=await res.arrayBuffer();
+        if(!current())return;
+        // parseAsync cannot be aborted. Dispose finished old scope payloads
+        // rather than attaching them to a level that is no longer Home.
+        const {scene:pose}=await load.parseAsync(bytes,new URL('.',poseUrl).href);
+        if(!current()){release(pose,true);return}
+        crouch=pose;crouch.scale.setScalar(1.42);crouch.visible=false;
+        crouch.traverse(o=>{if(o.isMesh)o.castShadow=o.receiveShadow=true});
+        world.add(crouch);
+      }catch(e){
+        if(current()&&e.name!=='AbortError')console.warn('Optional Jayden menu pose unavailable; using gameplay Jayden',e);
+      }finally{if(poseAbort===abort)poseAbort=null}
+    },850);
+  }
   let ready=false;
-  function mount(source){
-    env?.dispose();ready=false;
-    const current=env=createEnvironment(world,source,quality);
-    renderer.toneMapping=THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure=1.07;
-    daylight(current.lighting,quality);
-    view.environmentReady=Promise.resolve(current.ready??true).then(ok=>{
-      if(!life||current!==env)return false;
-      if(!ok)throw Error('Missing environmental surface maps. Please extract the complete game folder.');
-      ready=true;
-      return true;
+  function unmountEnvironment(){
+    const old=env;env=null;envSlot=null;track=null;ready=false;frozenState=null;
+    old?.dispose();
+  }
+  function ensureEnvironment(state,menu=false,retry=false){
+    const key=(menu?'menu:':'level:')+state.track.level+':'+quality;
+    if(envSlot?.key===key&&!(retry&&envSlot.failed))return envSlot;
+    if(!menu)leaveHome(true);
+    unmountEnvironment();
+    const slot=envSlot={key,menu,level:state.track.level,quality,failed:false,gpu:'waiting'};
+    function finish(ok){
+      // A slow fetch from a replaced level must never unlock or mutate this one.
+      if(!life||envSlot!==slot)return false;
+      slot.failed=!ok;ready=!!ok;return ready;
+    }
+    try{
+      const current=env=createEnvironment(world,state.track,quality,{menu,distance:state.distance||0});
+      renderer.toneMapping=THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure=1.07;
+      daylight(current.lighting,quality);
+      slot.ready=Promise.resolve(current.ready??true).then(finish,error=>{
+        if(life&&envSlot===slot)console.warn('Level surfaces unavailable',error);
+        return finish(false);
+      });
+    }catch(error){
+      console.warn('Level environment unavailable',error);
+      slot.ready=Promise.resolve(finish(false));
+    }
+    view.environmentReady=slot.ready;
+    return slot;
+  }
+  function settleFrame(current,slot){
+    const gl=renderer.getContext();
+    // A fence does not block the CPU or introduce a driver-wide gl.finish().
+    // Limit the wait for slow/busy tabs; readiness never depends on this hint.
+    if(!gl.fenceSync||document.hidden){slot.gpu='deferred';return Promise.resolve(current())}
+    let fence;
+    try{fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);if(fence)gl.flush()}catch{}
+    if(!fence){slot.gpu='deferred';return Promise.resolve(current())}
+    const deadline=performance.now()+700;
+    return new Promise(resolve=>{
+      function complete(result,status){gl.deleteSync(fence);if(current())slot.gpu=status;resolve(result)}
+      function poll(){
+        if(!current()){complete(false,'cancelled');return}
+        const code=gl.clientWaitSync(fence,0,0);
+        if(code===gl.ALREADY_SIGNALED||code===gl.CONDITION_SATISFIED){complete(true,'ready');return}
+        if(code===gl.WAIT_FAILED||document.hidden||performance.now()>deadline){
+          complete(!gl.isContextLost(),'deferred');return;
+        }
+        setTimeout(poll,8);
+      }
+      poll();
     });
   }
   let preview=false,outfit=skinById('classic');
@@ -411,7 +488,7 @@ export async function createView(canvas,quality='high'){
   async function loadRunner(model){
     try{
       const asset=await load.loadAsync(new URL('./assets/characters/'+model+'.glb?v=rig2',import.meta.url).href);
-      if(!life){release(asset.scene);return false}
+      if(!life||envSlot&&!envSlot.menu&&outfit.model!==model){release(asset.scene,true);return false}
       const runner=new Cast(model,asset,world);
       runner.root.removeFromParent();
       runners.set(model,runner);
@@ -434,6 +511,36 @@ export async function createView(canvas,quality='high'){
       selectRunner();
     },
     renderer,actors,waiting:names.slice(),loaded:false,
+    environmentReady:Promise.resolve(true),
+    streamStats(){
+      return envSlot?{level:envSlot.level,menu:envSlot.menu,quality:envSlot.quality,ready,gpu:envSlot.gpu,
+        resources:env?.stats?.()??null,menuPose:!!crouch,optionalMenuPending:!!(poseTimer||poseAbort),
+        runners:[...runners.keys()]}:null;
+    },
+    async prepare(state,{menu=false}={}){
+      if(!life||!state?.track)return false;
+      const epoch=++prepareEpoch,slot=ensureEnvironment(state,menu,true);
+      const current=()=>life&&prepareEpoch===epoch&&envSlot===slot;
+      // An outfit has its own fallback and remains optional. No other paid
+      // outfit or subsequent level is fetched merely by opening this level.
+      const variant=pending.get(outfit.model);
+      const [maps,cast]=await Promise.all([slot.ready,view.assetsReady,variant]);
+      if(!current()||!maps||!cast)return false;
+      if(!menu)for(const [id,runner] of runners){
+        if(id==='rehan'||id===outfit.model||runner===actors.rehan)continue;
+        runners.delete(id);runner.dispose(true);
+      }
+      frozenState=null;
+      try{
+        // Build the initial visible window and queue its first actual GPU
+        // submission under the loading UI, with no change to the simulation.
+        view.render(state,0,menu,menu);
+        return await settleFrame(current,slot);
+      }catch(error){
+        if(current())console.warn('Could not draw level preview',error);
+        return false;
+      }
+    },
     setMotion(enabled){motion=enabled!==false;frozenState=null},
     setQuality(q){
       const next=['low','medium','high'].includes(q)?q:'high';
@@ -441,8 +548,7 @@ export async function createView(canvas,quality='high'){
       if(quality!==next)actors.jayden?.coverage.cold();
       quality=next;
       renderer.shadowMap.enabled=quality==='high';
-      if(env){env.dispose();env=null;track=null}
-      view.resize();
+      prepareEpoch++;unmountEnvironment();view.resize();
     },
     resize(){
       const width=Math.max(1,canvas.clientWidth||innerWidth),height=Math.max(1,canvas.clientHeight||innerHeight);
@@ -463,20 +569,14 @@ export async function createView(canvas,quality='high'){
       await Promise.all(missing().map(async n=>{
         try{
           const asset=await load.loadAsync(new URL('./assets/characters/'+n+'.glb'+(n==='rehan'?'?v=rig2':''),import.meta.url).href);
-          if(life&&n==='jayden-menu'){
-            crouch=asset.scene;
-            crouch.scale.setScalar(1.42);
-            crouch.visible=false;
-            crouch.traverse(o=>{if(o.isMesh)o.castShadow=o.receiveShadow=true});
-            world.add(crouch);
-          }else if(life){
+          if(life){
             actors[n]=new Cast(n,asset,world);
             if(n==='rehan'){
               runners.set(n,actors[n]);
               selectRunner();
             }
           }
-          else release(asset.scene);
+          else release(asset.scene,true);
         }catch(e){console.warn('Character '+n+' unavailable',e)}
       }));
       open=false;
@@ -484,7 +584,8 @@ export async function createView(canvas,quality='high'){
       return view.loaded;
     },
     render(s,dt=0,menu=false,home=menu){
-      if(!life)return;
+      if(!life||!s?.track)return;
+      ensureEnvironment(s,menu);
       dt=Math.max(0,Math.min(.12,dt));
       const still=dt===0&&!menu;
       // Paused and results views deliberately pass dt=0 and do not tick
@@ -494,7 +595,6 @@ export async function createView(canvas,quality='high'){
       const fresh=track!==s.track;
       if(fresh){
         track=s.track;
-        if(!env)mount(track);
         heading=track.sample(s.distance).yaw;focusX=s.x;
         for(const cast of Object.values(actors))cast.reset();
       }
@@ -504,9 +604,11 @@ export async function createView(canvas,quality='high'){
       const switched=fresh||next!==mode;mode=next;
       env.update(s,dt,motion);
       const p1=actors.rehan,p2=actors.jayden;
-      const shopping=menu&&preview;
-      if(p2)p2.root.visible=!menu;
-      if(crouch)crouch.visible=menu&&home&&!shopping;
+      const shopping=menu&&preview,menuBoss=menu&&home&&!shopping;
+      if(menuBoss){homeVisible=true;if(dt>0)maybeLoadMenuPose()}
+      else if(homeVisible)leaveHome();
+      if(p2)p2.root.visible=!menu||menuBoss&&!crouch;
+      if(crouch)crouch.visible=menuBoss;
       const portrait=aspect<1.04, reduced=motion?1:0;
       const at=onGrade(track,s.distance,s.x),bt=onGrade(track,s.bossDistance,s.bossX);
       relight(env.lighting,track,s,at.y,time);
@@ -542,6 +644,7 @@ export async function createView(canvas,quality='high'){
           offsetY=tall?h*.148:0;
         }
         p1?.pose('Idle',dt);
+        if(menuBoss&&!crouch)p2?.pose('Idle',dt);
       } else if(end){
         // A sports-comedy victory lift staged to the animations' contact frames.
         const t=s.endTime,lunge=smooth((t-.06)/.51),liftBeat=smooth((t-.85)/.50);
@@ -666,7 +769,7 @@ export async function createView(canvas,quality='high'){
       if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
       fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
       trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
-      trail.shadows[1].visible=!menu||!!crouch?.visible;
+      trail.shadows[1].visible=!menu||menuBoss&&!!(crouch||p2);
       for(const mesh of [trail.shadows[0],trail.aura])alignShadow(mesh,track,menu?4:s.distance,at.yaw);
       for(const mesh of [trail.shadows[1],trail.bossAura])alignShadow(mesh,track,menu?4:s.bossDistance,bt.yaw);
       if(p2&&p2.coverage.value<.35)trail.bossBubble.visible=trail.bossAura.visible=false;
@@ -681,15 +784,15 @@ export async function createView(canvas,quality='high'){
     },
     dispose(){
       if(!life)return;
-      life=false;env?.dispose();trail.dispose();for(const cast of new Set([...Object.values(actors),...runners.values()]))cast.dispose();
-      runners.clear();pending.clear();if(crouch)release(crouch);
+      life=false;prepareEpoch++;leaveHome(true);unmountEnvironment();trail.dispose();
+      for(const cast of new Set([...Object.values(actors),...runners.values()]))cast.dispose(true);
+      runners.clear();pending.clear();
       renderer.dispose();
     }
   };
   view.setQuality(quality);
-  // Decode surfaces alongside the GLBs instead of racing the first drawn frame.
-  mount(createTrack(1));
-  view.assetsReady=Promise.all([view.reload(),view.environmentReady]).then(([cast,maps])=>cast&&maps);
+  // Common actors are independent of the next stage's scenery.
+  view.assetsReady=view.reload();
   return view;
 }
 

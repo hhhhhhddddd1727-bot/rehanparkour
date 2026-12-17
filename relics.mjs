@@ -135,7 +135,7 @@ function guardianMesh(T, material){
 // Public interface. Loads are local asynchronously decoded images, not requests
 // to an external service. The same UV set is used by all packed surface maps.
 // Material instances and hero geometry may be shared across all course cells.
-export function createRelics(T) {
+export function createRelics(T,{temple=true}={}) {
   const all=[], pending=[],loader=new T.TextureLoader();
   function map(id,srgb=false){
     let resolve;
@@ -150,15 +150,15 @@ export function createRelics(T) {
     const m=new T.MeshStandardMaterial({map:map(id+'-albedo',true),normalMap:map(id+'-normal'),normalScale:new T.Vector2(n,n),roughness:r,aoMap:orm,roughnessMap:orm,metalness:0,aoMapIntensity:.88});
     m.name=id;return m;
   }
-  const stone=physical('stone',1,.92),paving=physical('paving',1,.86);
+  const stone=physical('stone',1,.92),paving=temple?physical('paving',1,.86):null;
   const carving=stone.clone(),bronze=stone.clone(),face=stone.clone();
   carving.color.set(0xc6b897);carving.name='Cut sandstone';
   bronze.color.set(0xd79b58);bronze.metalness=.24;bronze.roughness=.65;bronze.name='Oxidised brass';
   face.vertexColors=true;face.name='Diluvian granodiorite';
-  const guardian=guardianMesh(T,face);
+  const guardian=temple?guardianMesh(T,face):null;
   return {stone,paving,carving,bronze,guardian,ready:Promise.all(pending).then(xx=>xx.every(Boolean)),destroy(){
-    guardian.geometry.dispose();
-    for(const res of [face,stone,paving,bronze,carving,...all])res.dispose();
+    guardian?.geometry.dispose();
+    for(const res of [face,stone,paving,bronze,carving,...all])res?.dispose();
   }};
 }
 

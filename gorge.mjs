@@ -297,7 +297,15 @@ function waterVeil(){
    #include <fog_fragment>
    }`});
 }
-export function makeGorge({Batch,rand,stat,place,make,relics,low,high,group}){
+export function makeGorge({Batch,rand,stat,place,make,relics,low,high,group,drop}){
+ const river=new T.Mesh(new T.PlaneGeometry(315,315).rotateX(-Math.PI/2),riverMaterial());group.add(river);
+ function water(t,center,theme){
+   river.position.set(center.x,theme===1?-9:theme===2?-1.61:-2.35,center.z);
+   river.material.uniforms.time.value=t;river.material.uniforms.molten.value=theme===5?1:0;
+   river.visible=theme===1||theme===2||theme===5;
+ }
+ function disposeRiver(){river.geometry.dispose();river.material.dispose();}
+ if(!relics.guardian)return {step:water,dispose:disposeRiver};
  const base=relics.stone.clone();base.vertexColors=true;base.side=T.DoubleSide;base.color.setScalar(1.14);
  const leaf=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true});
  const time={value:0};
@@ -316,8 +324,7 @@ export function makeGorge({Batch,rand,stat,place,make,relics,low,high,group}){
   const a=make(b.output(),mat,stat);
   a.receiveShadow=high&&cast;a.castShadow=high&&cast;return a;
  };
- const river=new T.Mesh(new T.PlaneGeometry(315,315).rotateX(-Math.PI/2),riverMaterial());group.add(river);
- const active=(d,p,roll,near,dir=0)=>{
+ const active=(d,p,roll,near,dir=0,epoch=0)=>{
   const k=(Math.floor(d/8)%48+48)%48;
   const ix=near?98:[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,11,5,1,2,3,4,0,2,5,1,2,11,16,8,14,13,15,6,7,9,10,17,11,12,5,0,14,10,15,7][k];
   const index=dir?100+dir:ix;
@@ -346,11 +353,12 @@ export function makeGorge({Batch,rand,stat,place,make,relics,low,high,group}){
    }
    if(!dir)deck(b,g,r,full,ix===98?98:[8,9,10,12,13,14,15].includes(ix)?3:0,ix);
    geos.push(add(b,base),add(g,leaf),add(w,falls,false));
-   cache.set(index,geos.filter(Boolean));
+   cache.set(index,{mesh:geos.filter(Boolean),last:epoch});
   }
   // A discrete slope joins each 8-m pavement. The clip edge is hidden
   // under the apron; parallax landmarks remain upright even on high crests.
-  place(cache.get(index),p,0,0,0,1,dir?0:roll);
+  const entry=cache.get(index);entry.last=epoch;
+  place(entry.mesh,p,0,0,0,1,dir?0:roll);
   if(dir||ix===3||ix===16){
     const side=dir?0:ix===3?1:-1,x=side*9.98,z=dir?-13:0;
     const at={x:p.x+x*cos(p.yaw)+z*sin(p.yaw),z:p.z+z*cos(p.yaw)-x*sin(p.yaw),yaw:p.yaw,y:p.y};
@@ -359,9 +367,10 @@ export function makeGorge({Batch,rand,stat,place,make,relics,low,high,group}){
   }
  };
  return {active,step(t,center,theme){
-   time.value=t;falls.uniforms.time.value=t;
-   river.position.set(center.x,theme===1?-9:theme===2?-1.61:-2.35,center.z);river.material.uniforms.time.value=t;river.material.uniforms.molten.value=theme===5?1:0;river.visible=theme===1||theme===2||theme===5;
- },dispose(){leaf.dispose();base.dispose();falls.dispose();river.geometry.dispose();river.material.dispose();cache.clear();}};
+   time.value=t;falls.uniforms.time.value=t;water(t,center,theme);
+ },sweep(epoch){
+   for(const [k,e] of cache)if(e.last+8<epoch){for(const mesh of e.mesh)drop(mesh,stat);cache.delete(k);}
+ },dispose(){leaf.dispose();base.dispose();falls.dispose();disposeRiver();cache.clear();}};
 }
 
 export {tri,quad,tileRuin,strata,rosette,banyan,tower,creeper,leaflet,tint};

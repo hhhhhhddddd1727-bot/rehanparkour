@@ -10,7 +10,9 @@ let state=createSim(1,0x5011), screen='menu', view, finished=false, prev=0, accu
 const STEP=1/120;
 const seed=()=>crypto.getRandomValues(new Uint32Array(1))[0];
 const introDuration=2.8;
-let opening=0;
+let opening=0, transition=0;
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const painted=()=>Promise.race([new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))),wait(110)]);
 const skip=document.createElement('button');
 skip.id='skip-chase';skip.hidden=true;document.body.append(skip);
 function endOpening(play=true){
@@ -22,22 +24,58 @@ skip.onclick=()=>endOpening();
 window.addEventListener('keydown',e=>{
   if(opening&&e.code==='Enter'){e.preventDefault();endOpening()}
 });
-function start(level){
-  if(!view||!Number.isInteger(level)||level<0||level>LEVELS.length) return;
-  state=createSim(level,seed()); screen='play'; finished=false; accumulator=hudElapsed=0;
-  if(ui.settings.motion){
+async function enterLevel(next,{intro}){
+  const token=++transition;
+  endOpening(false);hideLocation();screen='stage-loading';finished=false;accumulator=hudElapsed=0;
+  state=next;
+  const artwork=ui.loadingLevel(state.level);
+  const minimum=wait(420);
+  try{
+    // Give the loading card a paint before allocating the new environment.
+    await painted();
+    if(token!==transition)return;
+    const [ready]=await Promise.all([view.prepare(state,{menu:false}),Promise.race([artwork,wait(850)]),minimum]);
+    if(token!==transition)return;
+    if(ready===false)throw Error('Course preparation did not complete');
+  }catch(error){
+    if(token===transition){console.error(error);screen='stage-load-error';ui.loadingLevelError(state.level);}
+    return;
+  }
+  prev=0;screen='play';ui.resume();ui.collectPicture(state.level);
+  if(intro&&ui.settings.motion){
     opening=introDuration;
     document.body.classList.add('chase-opening');
     skip.textContent=document.documentElement.lang.startsWith('zh')?'跳过开场':'Skip intro';
     skip.hidden=false;
-  }else showLocation(level,false);
+  }else if(intro)showLocation(state.level,false);
+}
+function start(level){
+  if(!view||!Number.isInteger(level)||level<0||level>LEVELS.length)return;
+  void enterLevel(createSim(level,seed()),{intro:true});
 }
 function pause(){if(screen==='play'&&state.status==='running'){endOpening(false);hideLocation(); screen='pause'; ui.pause();}}
 function resume(){if(screen==='pause'){screen='play'; accumulator=0; ui.resume();}}
-function menu(){hideLocation(); screen='menu'; accumulator=0; state=createSim(1,0x5011); ui.menu();}
+async function menu(){
+  if(!view)return;
+  const token=++transition;
+  endOpening(false);hideLocation();screen='stage-loading';accumulator=hudElapsed=0;
+  state=createSim(1,0x5011);
+  ui.loadingHome();
+  try{
+    await painted();
+    if(token!==transition)return;
+    const ready=await view.prepare(state,{menu:true});
+    if(token!==transition)return;
+    if(ready===false)throw Error('Menu preparation did not complete');
+    prev=0;screen='menu';ui.menu();
+  }catch(error){
+    if(token===transition){console.error(error);screen='stage-load-error';ui.loadingLevelError(1);}
+  }
+}
 function retry(){
-  if(!view) return;
-  state.retry(); screen='play'; finished=false; accumulator=hudElapsed=0; hideLocation(); ui.resume();
+  if(!view)return;
+  state.retry();
+  void enterLevel(state,{intro:false});
 }
 const ui=createUI({
   skin:(id,preview)=>view?.setSkin(id,preview),
@@ -46,7 +84,7 @@ const ui=createUI({
   settings:(opts)=>{ if(view){ view.setQuality(opts.quality); view.setMotion?.(opts.motion); } }
 });
 if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
-  screen,opening,encounter:state.encounter?.kind,status:state.status, level:state.level, lane:state.lane, distance:state.distance, coins:state.coins,
+  screen,opening,stream:view?.streamStats?.(),encounter:state.encounter?.kind,status:state.status, level:state.level, lane:state.lane, distance:state.distance, coins:state.coins,
   score:state.score, bossAction:state.bossAction, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
   magnet:state.magnet, warning:state.warning?{...state.warning,lanes:state.warning.lanes?.slice()}:null, checkpoint:state.checkpoint,
   length:state.length, speed:state.speed, theme:state.theme, stars:state.stars, endTime:state.endTime,
@@ -60,6 +98,9 @@ window.addEventListener('resize',()=>view?.resize());
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault(); pause(); boot.hidden=false; boot.textContent='图形暂不可用 · Graphics context lost. Reload to continue.';});
 function loop(timestamp){
   const dt=prev?Math.min(.075,Math.max(0,(timestamp-prev)/1000)):0; prev=timestamp;
+  if(screen==='stage-loading'||screen==='stage-load-error'){
+    requestAnimationFrame(loop);return;
+  }
   if(opening>dt){
     const beat=Math.floor((introDuration-opening)*3.6);
     opening-=dt;
@@ -94,6 +135,7 @@ try{
     await view.assetsReady;
     if(view.waiting?.length) throw new Error('Missing game characters: '+view.waiting.join(', '));
   }
+  if(await view.prepare(state,{menu:true})===false)throw Error('Menu preparation did not complete');
   boot.hidden=true;ui.ready();
   requestAnimationFrame(loop);
 }catch(err){
