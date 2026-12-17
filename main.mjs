@@ -1,8 +1,8 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
-import {createSim} from './sim.mjs?v=20';
-import {createView} from './scene.mjs?v=23';
-import {createUI} from './ui.mjs?v=swipe24';
+import {createSim} from './sim.mjs?v=challenge25';
+import {createView} from './scene.mjs?v=challenge25';
+import {createUI} from './ui.mjs?v=challenge25';
 import {createRace} from './race.mjs?v=23';
 import {createRaceFX} from './race-fx.mjs';
 
@@ -162,7 +162,7 @@ if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
   score:state.score, raceDifficulty:state.track?.difficultyAt?.(state.distance)??null, bossAction:state.bossAction, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
   magnet:state.magnet, warning:state.warning?{...state.warning,lanes:state.warning.lanes?.slice()}:null, checkpoint:state.checkpoint,
   length:state.length, speed:state.speed, theme:state.theme, stars:state.stars, endTime:state.endTime,
-  x:state.x, jumpHeight:state.jumpHeight??state.y, slide:state.slide??state.sliding,
+  x:state.x, spin:state.spin, jumpHeight:state.jumpHeight??state.y, slide:state.slide??state.sliding,
   rows:state.track?.rows?.filter(r=>r.d>=state.distance-3&&r.d<state.distance+62).map(({id,d,type,lanes,dir,done,hit})=>({id,d,type,lanes:lanes?.slice(),dir,done,hit})),
   turn:state.turn, phase:state.phase, y:state.y, sliding:state.sliding, waiting:view?.waiting?.slice(),
   loaded:view?.loaded,runner:view?.actors.rehan?.name,pose:view?.actors.rehan?.current, renderer:view?.renderer?{...view.renderer.info.render,...view.renderer.info.memory}:null

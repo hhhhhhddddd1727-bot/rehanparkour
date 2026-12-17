@@ -443,6 +443,24 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     b.box(dir*.22,-.0525,.22,width+1.2,.025,width+1.2,atmos[theme][4]);
     return [b,e,g];
   }
+  function precisionTile(p,d){
+    const b=new Batch(),e=new Batch(),g=new Batch(),z=d===p.center+8?4-(p.gap-8):4;
+    const pale=0xb9b5a6,dark=0x58534e,gold=0xe0b46f;
+    const span=(x,lo,hi,w)=>{const len=hi-lo,mid=(hi+lo)/2;
+      b.box(x,-.38,mid,w,.76,len,dark);b.box(x,-.087,mid,w+.043,.174,len,pale);
+      b.box(x,-.92,mid,w*.68,.38,len*.83,0x71695d);
+    };
+    if(d===p.center-8){
+      span(0,-4,4,8);
+      for(let k=-1;k<=1;k++)b.box(p.from*2+k*.32,.018,-3.52,.18,.034,.56,gold);
+    }else if(d===p.center+8){
+      if(p.gap===8){span(2*p.to,.6,z,p.width);span(0,-4,.6,8);}
+      else span(2*p.to,-4,z,p.width);
+      b.box(2*p.to,.016,z-.24,p.width*.89,.032,.18,gold);
+      for(const dx of [-.38,.38])b.box(2*p.to+dx*p.width,.012,(z-3.6)/2,.045,.024,z+3.6,0xd4c8a4);
+    }
+    return [b,e,g];
+  }
   function staticScene(s){
     epoch++;
     if(infinite)for(const theme of paletteWindow(s.distance))routes.get(theme);
@@ -458,6 +476,11 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       const v=near?-1:(d/8)&(theme===6?31:15);
       const theta=Math.atan((roadHeight(track,d+4)-roadHeight(track,d-4))/8);
       p.y=roadHeight(track,d);
+      const precision=track.precision?.find(q=>Math.abs(q.center-d)<=8);
+      if(precision){
+        if(d!==precision.center){const key=[precision.from,precision.to,precision.gap,d-precision.center].join(":");place(batch("tile-precision-"+key,stat,()=>precisionTile(precision,d)).a,p);}
+        continue;
+      }
       // Right-angle race landings overlap two perpendicular sets of tiles.
       // Separate their drawing planes at the crossing to avoid Z fighting.
       const seamOffset=race&&Math.abs(Math.sin(p.yaw))>.5?.018:0;

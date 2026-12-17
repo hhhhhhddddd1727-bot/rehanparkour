@@ -28,7 +28,7 @@ const SCORE = [
     'r J D A l S', '>', 'J c J O S l |', '<', 'r C D l S c J', '<', 'A J D r O S l J'
   ]],
   ["Jayden's Domain",'Jayden 的领域',24,[
-    'F c S J r D O S', '<', 'l A J r D C c |', '>', 'F S l J c O C', '>', 'J r A D S', '<', 'F l D J r S c'
+    'F c S J r D O S', '<', 'l A J r D C c |', '>', 'F S l J c C C', '>', 'J r A D S', '<', 'F l D J r S c'
   ]],
   // Expansion: recognizable districts, scored as routes rather than random
   // copies. Paired turns always return to a forward heading without crossing
@@ -61,7 +61,7 @@ const SCORE = [
     'l J S c D !l r J', '<', 'O J c D r S J |', '>', 'l D J S r C J !r', '<', 'F J D c S l D', '>', 'r C J D l J S c'
   ]],
   ["Jayden's Citadel",'Jayden 的城堡',24,[
-    'F J c S D A r C J', '>', 'O J S l D r F |', '<', 'r C J S D c A J', '<', 'F l S J C r D J', '>', 'O S r J C D l F', '>', 'A J S c D C J F r J'
+    'F J c S D A r C J', '>', 'O J S l D r F |', '<', 'r C J S D c A J', '<', 'F l S J C r D J', '>', 'C S r J C D l F', '>', 'A J S c D C J F r J'
   ]]
 ];
 function rng(n) {
@@ -134,9 +134,16 @@ function rounded(corner,yaw,dir,delta,u,radius=R) {
   const p=fwd(corner.x,corner.z,yaw,radius*(Math.sin(a)-1),dir*radius*(1-Math.cos(a)));
   return fwd(p.x,p.z,newYaw,0,u);
 }
+const precisionCourses={4:[[88,0,0,8]],5:[[112,-1,-1,8]],7:[[200,0,1,8]],8:[[360,0,-1,8]],10:[[112,0,1,10],[560,0,-1,10]],14:[[584,0,-1,10],[832,0,1,10]],16:[[704,0,1,10],[1224,0,-1,10]]};
 function fixed(level,seed) {
   const {info,rows:source}=charts[level-1];
-  const rows=source.map(r=>({...r,lanes:[...r.lanes]}));
+  const precision=(precisionCourses[level]??[]).map(([center,from,to,gap])=>({center,from,to,gap,start:center-4,end:center-4+gap,width:gap>8?1.56:2.1,dir:Math.sign(to-from)}));
+  const rows=source.filter(r=>!precision.some(p=>r.d>=p.start-.25&&r.d<p.center+12)).map(r=>({...r,lanes:[...r.lanes]}));
+  for(const p of precision){
+    rows.push({id:p.start*10+8,d:p.start,type:"precision",precision:p,lanes:[p.from],dir:p.dir});
+    rows.push({id:p.end*10+9,d:p.end,type:"precisionLand",precision:p,lanes:[p.to],dir:p.dir});
+  }
+  rows.sort((a,b)=>a.d-b.d||a.id-b.id);
   const ends=[{d:0,x:0,y:0,z:0,yaw:0}];
   const corners=[];
   for(const {d,dir} of rows.filter(r=>r.type==='turn')){
@@ -153,7 +160,7 @@ function fixed(level,seed) {
     for(const c of corners) if(Math.abs(d-c.d)<R) return rounded(c,c.yaw,c.dir,d-c.d,u);
     return frame(d,u);
   }
-  return {level,seed,rows,frame,sample,length:info.length,coins:info.coins,info,themeAt:()=>level,ensure(){}};
+  return {level,seed,rows,precision,frame,sample,length:info.length,coins:rows.filter(r=>r.type==="coin").length,info,themeAt:()=>level,ensure(){}};
 }
 function endless(seed,race=false,raceRuleset=1) {
   const lanes=race?RACE_LANES:LANES;
@@ -193,8 +200,14 @@ function endless(seed,race=false,raceRuleset=1) {
     ['block high block slam high charge block low','low charge high block low block slam block','high block slam block charge low block high'],
     ['low charge block slam high block low block','block high slam block charge low block high','high block low charge block slam high block']
   ].map(pool=>pool.map(pattern=>pattern.split(' ')));
+  const hardPatterns=[
+    ['low charge block slam high block','high block low block charge slam','low block slam charge high block'],
+    ['low charge high block slam charge block','high block slam charge high low block','block high charge low block slam charge'],
+    ['block high charge slam high charge block low','low charge high block slam high charge block','high block slam charge low block high charge'],
+    ['low charge block slam high charge low block','block high charge slam block high charge low','high charge low block slam charge high block']
+  ].map(pool=>pool.map(pattern=>pattern.split(' ')));
   function genRace(i,start,theme){
-    const band=difficultyAt(start)-1, offsets=raceGates[band], patterns=racePatterns[band];
+    const band=difficultyAt(start)-1, offsets=raceGates[band], patterns=raceRuleset===3?hardPatterns[band]:racePatterns[band];
     const chart=patterns[Math.floor(rng(seed^Math.imul(i+1,0x9e3779b9))*patterns.length)];
     // Keep the two optional item stations stable for the multiplayer server.
     for(const offset of [45,129]){
@@ -244,7 +257,7 @@ function endless(seed,race=false,raceRuleset=1) {
   function gen(i){
     const start=i*PITCH, theme=themeAt(start);
     if(i>0)rows.push({id:start*10,d:start,type:'turn',dir:dir(i),lanes:[...lanes]});
-    if(race){(raceRuleset===2?genRace:genClassicRace)(i,start,theme);return;}
+    if(race){(raceRuleset>=2?genRace:genClassicRace)(i,start,theme);return;}
     const pool=pools[Math.min(3,Math.floor(i/3))];
     let lane=0;
     const offsets=(i<2?[40,72,104,136] : [40,64,96,128,152]);
@@ -280,7 +293,7 @@ function endless(seed,race=false,raceRuleset=1) {
     lo=a;prev=d;
   }
   ensure(0);
-  return {seed,level:0,rows,length:Infinity,coins:Infinity,frame,sample,themeAt,ensure,...(race?{race:true,lanes,roadWidth:12.6,...(raceRuleset===2?{difficultyAt}:null)}:null)};
+  return {seed,level:0,rows,length:Infinity,coins:Infinity,frame,sample,themeAt,ensure,...(race?{race:true,lanes,roadWidth:12.6,...(raceRuleset>=2?{difficultyAt}:null)}:null)};
 }
 export function createTrack(level=1,seed=1,{race=false,raceRuleset=1}={}){
   if(!Number.isInteger(level)||level<0||level>LEVELS.length)throw RangeError('Level must be 0…6');

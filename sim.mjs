@@ -1,12 +1,12 @@
 // Frame-rate independent, deterministic pursuit. Rendering never decides a hit.
 import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mjs';
-import {createTrack,LEVELS} from './levels.mjs?v=20';
+import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
 
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
 const BOSS_LEVELS=new Set([6,16]);
 const ITEMS=new Set(['coin','shield','magnet','boost']);
-const WARN=new Set(['turn','block','low','high','slam','charge','roar','armor','final']);
+const WARN=new Set(['turn','block','low','high','slam','charge','roar','armor','final','precision','precisionLand']);
 const TIMERS=['jam','banana','invincible','recovery','slide','turn','stumble','shield','magnet','boost','armor','charge','roar','final','shake','glint','slam','counter'];
 const clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
 const ease=t=>t*t*(3-2*t);
@@ -15,10 +15,11 @@ const hasGround=s=>s.jump<=0;
 // Preserve the first six levels' timings. For the expansion, increase
 // opening speed gradually rather than starting beyond the 17 m/s speed cap.
 const raceRamp=d=>1-Math.exp(-Math.max(0,d)/440);
-const racePace=(d,ruleset)=>12.65+(ruleset===2?10.75*raceRamp(d):6.7*(1-Math.exp(-d/1150)));
+const hardRaceRamp=d=>1-Math.exp(-Math.max(0,d)/350);
+const racePace=(d,ruleset)=>ruleset===3?13.9+11.7*hardRaceRamp(d):12.65+(ruleset===2?10.75*raceRamp(d):6.7*(1-Math.exp(-d/1150)));
 const basePace=(l,d,L)=>l===0 ? 9.75+5.95*(1-Math.exp(-d/1600))
-  : l<=6 ? 8.9+.94*(l-1)+1.4*d/L
-  : 13.8+.20*(l-7)+1.30*d/L;
+  : l<=6 ? 9.05+1.03*(l-1)+2.7*d/L
+  : 14.6+.23*(l-7)+2.0*d/L;
 
 export function createSim(level=1,seed=1234,{race=false,spawn=2,raceMode='survival',raceRuleset=1}={}){
   if(!Number.isInteger(level)||level<0||level>LEVELS.length)throw new RangeError(`Course id must be 0..${LEVELS.length}`);
@@ -29,7 +30,7 @@ class Pursuit {
   constructor(level,seed,race,spawn,raceMode,raceRuleset){
     this.level=level;this.seed=seed;this.race=race;
     this.raceMode=!race?'':raceMode==='score'?'score':'survival';
-    this.raceRuleset=race&&raceRuleset===2?2:1;
+    this.raceRuleset=race&&[2,3].includes(raceRuleset)?raceRuleset:1;
     this.spawn=Number.isInteger(spawn)?clamp(spawn,0,5):2;
     this._init(null);
   }
@@ -48,9 +49,9 @@ class Pursuit {
     s._save=cp;s.checkpoint=s.distance;
     s.retried=!!cp;
     s.speed=s.race?racePace(s.distance,s.raceRuleset):basePace(s.level,s.distance,s.length);
-    s.gap=cp?5.6:4.25;
+    s.gap=cp?5.6:BOSS_LEVELS.has(s.level)?3.75:4.25;
     s.lane=s.race?s.track.lanes[s.spawn]:0;s.x=s.lane*2;s._origin=s.x;s._change=0;s.lean=0;
-    s.jump=0;s.jumpHeight=0;s._drop=false;s._buffer=0;
+    s.jump=0;s.jumpHeight=0;s._drop=false;s._buffer=0;s.spin=0;s._precision=null;
     s.move=null;s.moveLeft=0;s.cooldown=0;s.attackCount=0;
     s.warning=null;s._warnId=null;s._commit=null;s._chargeTarget=0;
     s.turnDir=0;s._threat=0;s._relief=0;s._rush=0;s._step=0;s._stomp=0;
@@ -92,7 +93,7 @@ class Pursuit {
       s._emit('attackStart',{move});
       if(action==='strike'){
         s.counter=0;s._rush=0;s._bonus+=125;s.attackCount++;
-        s._relief+=s.armor ? .45 : 1.15;
+        s._relief+=s.armor ? .30 : .86;
         s._emit('attackHit',{move,kind:'bossStrike',points:125});
       }
       return true;
@@ -110,6 +111,7 @@ class Pursuit {
       if(lane===s.lane)return false;
       s._origin=s.x;s._change=LANE*Math.max(.55,Math.abs(lane*2-s.x)/2);
       s._duration=s._change;s.lane=lane;
+      if(s._precision?.ok&&s.jump>0&&dir===s._precision.course.dir&&!s._precision.shifted){s._precision.shifted=true;s._precision.spinAt=s.time;}
       s._emit('lane',{dir});return true;
     }
     if(action==='jump'){
@@ -198,7 +200,7 @@ class Pursuit {
       }
     }
     const pace=s.race?racePace(s.distance,s.raceRuleset):basePace(s.level,s.distance,s.length);
-    const speedCap=!s.race?17:s.raceRuleset===2?24.9:22;
+    const speedCap=!s.race?(s.level?19:17):s.raceRuleset===3?26.4:s.raceRuleset===2?24.9:22;
     const goal=Math.min(speedCap,pace*(s.boost?1.20:1))*(s.stumble>0?.70:1)*(s.jam>0?.71:s.banana>0?.86:1);
     s.speed+=(goal-s.speed)*(1-Math.exp(-8*dt));
     const stride=s.speed*dt;
@@ -214,7 +216,7 @@ class Pursuit {
     const recover=s.stumble>0?0:(s.boost>0?.60:0)+(s.final>0?0:.039)*(s.level?1:Math.max(.1,1-s.distance/2500));
     const relief=Math.min(s._relief,dt*2);
     s._relief-=relief;
-    const limit=s.final?3.85:(s.level?4.7:4.7-Math.min(.55,s.distance/3500));
+    const limit=s.level?(BOSS_LEVELS.has(s.level)?(s.final?2.95:3.7):4.5-.75*s.distance/s.length):s.raceRuleset===3?4.3-.9*hardRaceRamp(s.distance):(s.final?3.85:4.7-Math.min(.55,s.distance/3500));
     // A chase can close the gap, but cannot catch a runner on its own.
     const sprint=s.encounter?.kind==='chase'?Math.max(0,s.gap-2.65)*1.25:0;
     const catchUp=s.boost?0:sprint+Math.max(0,s.gap-limit)*.64;
@@ -230,6 +232,7 @@ class Pursuit {
     const target=s.charge>0?2*s._chargeTarget:s.x*(.52+.48*pressure)-(.85+.18*Math.sin(2.25*s.time))*(1-pressure);
     s.bossX+=(clamp(target,s.race?-5:-2,s.race?5:2)-s.bossX)*(1-Math.exp(-dt*(s.final>0?5:3.7)));
     if(s.status!=='running')return;
+    s.spin=s._precision?.spinAt&&s.jump>0?s._precision.course.dir*2*Math.PI*ease(clamp((s.time-s._precision.spinAt)/.40,0,1)):0;
     s._step+=stride;s._stomp+=Math.max(0,s.bossDistance-prevBoss);
     if(s._step>=2.85){s._step%=2.85;if(hasGround(s)&&s.slide<=0)s._emit('step')}
     if(s._stomp>=3.7){s._stomp%=3.7;s._emit('stomp',{gap:s.gap})}
@@ -255,7 +258,7 @@ class Pursuit {
       if(r.done||!WARN.has(r.type))continue;
       // The longer boss warning is deliberate. Low-speed players should not
       // be asked for a jump before it is possible to land on the other side.
-      const lead=r.type==='turn'?1.82:r.type==='slam'?1.8:r.type==='charge'?1.62:1.36;
+      const lead=r.type==='turn'?1.82:r.type==='slam'?1.8:r.type==='charge'?1.62:r.type==='precision'||r.type==='precisionLand'?1.95:1.36;
       if(ahead<=Math.max(11,s.speed*lead)||s._warnId===r.id)next=r;
       break;
     }
@@ -269,6 +272,7 @@ class Pursuit {
     }
     if(r.type==="charge"){s.warning.targetLane=s._chargeTarget;s.warning.committed=Math.abs(s.x-2*s._chargeTarget)>1.0;}
     if(r.hazard)s.warning.hazard=r.hazard;
+    if(r.precision){s.warning.from=r.precision.from;s.warning.to=r.precision.to;s.warning.gap=r.precision.gap;s.warning.ready=s.warning.lanes.includes(s.lane);}
     s.warning.distance=Math.max(0,r.d-s.distance);
     s.warning.seconds=s.warning.distance/s.speed;
   }
@@ -283,17 +287,30 @@ class Pursuit {
     if(s.invincible>0||s.recovery>0){s.glint=.32;return;}
     if(s.shield>0){s._protect();return}
     s.hits++;s.stumble=.64;s.shake=.33;
-    s._threat+=(kind==='turn'?3.0:2.38)+(s.final>0?.54:0)+(s.level===0?Math.min(.56,s.distance/4500):0)+(s.raceRuleset===2 ? .85*raceRamp(s.distance) : 0);
+    s._threat+=(kind==='turn'?3.0:2.38)+(s.final>0?.54:0)+(s.level===0?Math.min(.56,s.distance/4500):0)+(s.raceRuleset===3 ? .42+1.30*hardRaceRamp(s.distance) : s.raceRuleset===2 ? .85*raceRamp(s.distance) : 0)+(s.level ? .22+.50*s.distance/s.length : 0);
     s._emit('hit',{kind});
   }
   _clear(kind,near=false){
     const s=this;
     s._bonus+=kind==='turn'?120:60;
-    if(!s.armor)s._relief+=s.final>0?.30:s.raceRuleset===2 ? .62-.23*raceRamp(s.distance) : .62;
+    if(!s.armor)s._relief+=s.final>0?.24:s.raceRuleset===3?.54-.21*hardRaceRamp(s.distance):s.raceRuleset===2 ? .62-.23*raceRamp(s.distance) : .62;
     s._emit('clear',near?{kind,near:true}:{kind});
   }
   _cross(r){
     const s=this,t=r.type;
+    if(t==='precision'){
+      const p=r.precision,ok=s.jumpHeight>.07&&Math.abs(s.x-2*p.from)<.76;
+      s._precision={course:p,ok,shifted:!p.dir,spinAt:0};
+      if(!ok)s._hit('precision');
+      return;
+    }
+    if(t==='precisionLand'){
+      const p=r.precision,a=s._precision;
+      const landed=a?.ok&&a.shifted&&s.jumpHeight>.07&&Math.abs(s.x-2*p.to)<=p.width/2-.23;
+      if(landed)s._clear('precision',Math.abs(s.x-2*p.to)>.28);
+      else if(a?.ok)s._hit('precision');
+      s._precision=null;s.spin=0;return;
+    }
     if(t==='raceGem'){
       if(s.jumpHeight>.64&&occupied(r,s.x,.99)){
         r.hit=true;s.glint=.24;s._emit('race-air-gem',{id:r.id});
@@ -339,10 +356,10 @@ class Pursuit {
       s.charge=1.60;
       const dodged=Math.abs(s.x-2*s._chargeTarget)>1.0||s.invincible>0||s.recovery>0;
       const parried=BOSS_LEVELS.has(s.level)&&!dodged&&s.move==='parry'&&s.moveLeft>0&&hasGround(s);
-      s._rush=dodged||parried?0:s.final>0?1.48:1.08;
+      s._rush=dodged||parried?0:BOSS_LEVELS.has(s.level)?(s.final>0?2.45:1.92):s.raceRuleset===3?(1.6+.43*hardRaceRamp(s.distance)):(s.final>0?1.48:1.08);
       if(dodged||parried){
         s._clear(t);
-        if(BOSS_LEVELS.has(s.level)){s.counter=1.05;s.cooldown=0;}
+        if(BOSS_LEVELS.has(s.level)){s.counter=.76;s.cooldown=0;}
       }
       if(parried){
         s.attackCount++;s.moveLeft=0;s._bonus+=125;

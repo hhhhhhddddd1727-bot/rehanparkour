@@ -498,8 +498,9 @@ export function createUI(callbacks){
     const safe=!!w.committed||!displaced&&(
       (k==='block'||k==='low'||k==='high')&&lanes.length&&!lanes.includes(s.lane)||
       k==='charge'&&w.targetLane!=null&&s.lane!==w.targetLane);
-    const now=timed&&dur<=(parry ? .29 : .60)&&!safe;
-    const key=[k,w.hazard,w.dir,now,safe,parry,lanes.join(':')].join('/');
+    const precision=k==='precision'||k==='precisionLand', launch=k==='precision';
+    const now=precision?launch&&dur<=(w.gap>8?.14:.20):timed&&dur<=(parry ? .29 : .60)&&!safe;
+    const key=[k,w.hazard,w.dir,now,safe,parry,w.gap,lanes.join(':')].join('/');
     box.hidden=false;
     if(key!==hudKey){
       hudKey=key;
@@ -512,6 +513,8 @@ export function createUI(callbacks){
       const [symbol,message,tint]=safe?['check',turn?t('转弯确认','Turn set'):t('安全路线','Lane clear'),'good']:
        specials[w.hazard]||({
          turn:[w.dir===-1?'left':'right',w.dir===-1?t('向左转','Turn left'):t('向右转','Turn right'),'gold'],
+         precision:['jump',w.gap>8?t('\u8fdc\u8ddd\u8df3\u8dc3','Long gap'):t('\u7cbe\u51c6\u8df3\u8dc3','Precision jump'),'gold'],
+         precisionLand:[w.dir<0?'left':w.dir>0?'right':'jump',w.dir<0?t('\u7a7a\u4e2d\u5de6\u6ed1','Swipe left in air'):w.dir>0?t('\u7a7a\u4e2d\u53f3\u6ed1','Swipe right in air'):t('\u5bf9\u51c6\u5e73\u53f0','Hold your line'),'gold'],
          low:['jump',jump,'gold'],high:['slide',slide,'ice'],
          block:['avoid',avoid,'red'],
          slam:['jump',t('震地 · 跳跃','Slam · Jump'),'gold'],
@@ -522,10 +525,10 @@ export function createUI(callbacks){
        })[k]||['danger',t('注意','Watch out'),'red'];
       box.dataset.tint=tint;box.classList.toggle('now',now);
       elements.cue.innerHTML=ico(symbol)+`<strong>${message}</strong>`+
-        (timed&&!safe?`<b>${now?t('现在！','NOW!'):t('准备','Ready')}</b>`:'')+
+        (launch?`<b>${now?t('\u73b0\u5728\u8df3\uff01','JUMP NOW!'):w.from<0?t('\u9760\u5de6','Line up left'):w.from>0?t('\u9760\u53f3','Line up right'):t('\u5c45\u4e2d','Line up center')}</b>`:timed&&!safe?`<b>${now?t('现在！','NOW!'):t('准备','Ready')}</b>`:'')+
         (k==='block'&&lanes.length?`<span class="lane-map">${(s.track.lanes||[-1,0,1]).map(l=>`<i class="${lanes.includes(l)?'blocked':''}"></i>`).join('')}</span>`:'');
     }
-    elements.timing.style.width=pct(dur/(turn?1.82:k==='slam'?1.8:k==='charge'?1.62:1.36));
+    elements.timing.style.width=pct(dur/(turn?1.82:k==='slam'?1.8:k==='charge'?1.62:precision?1.95:1.36));
   }
   const updateText=(el,value)=>{if(el.textContent!==value)el.textContent=value};
   function hud(s){

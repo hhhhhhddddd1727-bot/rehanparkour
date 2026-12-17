@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as cloneRig} from 'three/addons/utils/SkeletonUtils.js';
-import {createEnvironment} from './environment.mjs?v=22';
+import {createEnvironment} from './environment.mjs?v=challenge25';
 import {roadHeight} from './grade.mjs';
 import {skinById} from './skins.mjs';
 import {createVictoryCG} from './victory-cg.mjs?v=22';
@@ -1092,7 +1092,7 @@ export async function createView(canvas,quality='high'){
         if(motion){a.y+=.48*sin(PI*beat);ya+=PI*.80*smooth(beat);tiltA+=.17*sin(2*PI*beat);}
         p1?.pose(beat<.8?'Jump':'Idle',dt,.70);
       }
-      if(p1){p1.root.position.copy(a);p1.root.rotation.set(0,ya,tiltA,'YXZ')}
+      if(p1){p1.root.position.copy(a);p1.root.rotation.set(0,ya+(!menu&&s.status==='running'?(s.spin||0):0),tiltA,'YXZ')}
       if(p2){p2.root.position.copy(b);p2.root.rotation.set(0,yb,tiltB,'YXZ')}
       // Light caught by wet paving and warm stone keeps the brown jacket
       // legible under the darkest lintels, without an emissive silhouette.
