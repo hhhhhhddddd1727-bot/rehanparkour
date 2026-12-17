@@ -1,4 +1,4 @@
-import {touchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs';
+import {bossTouchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs?v=swipe24';
 import {createWallet,skins,skinById} from './skins.mjs';
 import {LEVELS} from './levels.mjs';
 import {createAudio} from './audio.mjs';
@@ -112,7 +112,7 @@ export function createUI(callbacks){
     `<button type="button" data-action="${action}"${value!==''?` data-value="${value}"`:''} class="${cls}" ${extra}>${i?ico(i):''}${txt}</button>`;
   const iconBtn=(action,i,label,cls='')=>BTN(action,'','icon-btn '+cls,i,'',`aria-label="${label}" title="${label}"`);
   let screen='',previous='menu',current=1,sim=null,board=0,saveOK=true,active=false,gesture=null;
-  let touchDraft=null,touchSelected='jump',touchEditingMode='',touchDrag=null,touchReset=false;
+  let touchDraft=null,touchSelected='strike',touchEditingMode='',touchDrag=null,touchReset=false;
   let elements={},hudKey='',combatKey='',bossPads=[],toastTimer=0,blinkTimer=0,stored=false;
   const save=()=>{ try{localStorage.setItem(SAVE,JSON.stringify(data));saveOK=true}catch{saveOK=false} };
   const lang=()=>{root.dataset.lang=opts.lang;root.classList.toggle('still',!opts.motion);document.documentElement.lang=t('zh-CN','en');document.title='RehanParkour'};
@@ -238,7 +238,7 @@ export function createUI(callbacks){
       ${toggle('music',t('背景音乐','Music'))}${toggle('sfx',t('音效和环境声','Effects & ambience'))}
       ${toggle('rearView',t('多人后视镜（按住右键）','Multiplayer rear view (hold right-click)'))}
       ${toggle('motion',t('镜头晃动与动效','Camera shake & motion'))}
-      ${BTN('touch-edit',`<span>${t('触屏键位','Touch controls')}</span><b>${t('自定义位置和大小','Edit layout & size')}</b>`,'setting')}
+      ${BTN('touch-edit',`<span>${t('首领战按键','Boss buttons')}</span><b>${t('自定义位置和大小','Edit layout & size')}</b>`,'setting')}
     </div>`);
   }
   const touchIcon={strike:'danger',parry:'shield'};
@@ -246,17 +246,17 @@ export function createUI(callbacks){
     return `<button type="button" class="touch-action ${edit?'':'pad-action'}" data-touch="${k}" data-action="${edit?'touch-select':k}" ${edit?`data-value="${k}" aria-pressed="false"`:''} aria-label="${L(k)}" title="${L(k)}" ${!edit&&(k==='strike'||k==='parry')?'hidden':''}>${ico(touchIcon[k]||k)}</button>`;
   }
   function openTouch(){
-    touchEditingMode=touchMode();touchSelected='jump';touchDrag=null;touchReset=false;
+    touchEditingMode=touchMode();touchSelected='strike';touchDrag=null;touchReset=false;
     touchDraft=structuredClone(opts.touchLayouts[touchEditingMode]||touchDefaults());
-    swap('touch-edit',`<section class="touch-edit" aria-label="${t('触屏键位','Touch controls')}">
+    swap('touch-edit',`<section class="touch-edit" aria-label="${t('首领战按键','Boss buttons')}">
       <div class="touch-tools">
-        <header><h2 tabindex="-1">${t('触屏键位','Touch controls')}</h2><span>${touchEditingMode==='landscape'?t('横屏','Landscape'):t('竖屏','Portrait')}</span></header>
+        <header><h2 tabindex="-1">${t('首领战按键','Boss buttons')}</h2><span>${touchEditingMode==='landscape'?t('横屏','Landscape'):t('竖屏','Portrait')}</span></header>
         <p>${t('拖动按钮调整位置。点选按钮后调整大小。','Drag to move a button. Select it to change its size.')}</p>
         <label><span data-touch-label></span><input type="range" min="44" max="96" step="1" aria-label="${t('按钮大小','Button size')}"><output></output></label>
         <div class="touch-buttons">${BTN('touch-cancel',t('取消','Cancel'))}${BTN('touch-reset',t('恢复默认','Reset'))}${BTN('touch-save',t('保存','Save'))}</div>
         <p class="touch-status" aria-live="polite" hidden></p>
       </div>
-      <div class="touch-area">${touchKeys.map(k=>touchButton(k,true)).join('')}</div>
+      <div class="touch-area">${bossTouchKeys.map(k=>touchButton(k,true)).join('')}</div>
     </section>`);
     paintTouch();
   }
@@ -274,7 +274,7 @@ export function createUI(callbacks){
   }
   function adjustTouch(key,p){
     const area=root.querySelector('.touch-edit .touch-area');
-    const changed=moveTouch(touchDraft,key,p,area.clientWidth,area.clientHeight);
+    const changed=moveTouch(touchDraft,key,p,area.clientWidth,area.clientHeight,bossTouchKeys);
     if(changed)touchReset=false;
     paintTouch(!changed);
   }
@@ -335,7 +335,7 @@ export function createUI(callbacks){
       ['shield','G',t('Jayden 冲锋时，可在最后一刻格挡，也可以换道躲开。','In boss fights, Parry just before Jayden’s charge lands, or dodge to another lane.')],
       ['pause','Esc · P',t('暂停；触屏也可点右上角。','Pause, or tap the top-right button.')]
     ];
-    panel('controls',L('controls'),`<p class="intro">${t('滑动屏幕、点按方向键或使用键盘。','Swipe anywhere, tap the arrows, or use the keyboard.')}</p>
+    panel('controls',L('controls'),`<p class="intro">${t('在游戏画面上滑动：左右换道，上滑跳跃，下滑滑铲。键盘可用方向键或 WASD。','Swipe left or right to move, up to jump, and down to slide. On a keyboard, use the arrows or WASD.')}</p>
        ${lines.map(([i,key,d])=>`<div class="instruction">${ico(i)}<kbd>${key}</kbd><span>${d}</span></div>`).join('')}
       <div class="tips">
         <p>${ico('danger')}${t('红叉必须换道。等跳跃和滑铲提示亮起再行动。','Dodge red X obstacles. Wait for NOW to jump or slide.')}</p>
@@ -384,7 +384,6 @@ export function createUI(callbacks){
   }
   function renderHUD(){
     previous='menu';active=true;
-    const command=(key)=>iconBtn(key,key,L(key),'pad-action');
     swap('running',`<div id="hud">
       <div class="topbar">
         <div class="distance"><strong id="dist">0</strong> <span>m</span>
@@ -402,10 +401,9 @@ export function createUI(callbacks){
       <div id="notice" role="status" hidden></div>
       <div id="pursuit">${ico('boss')}<span>Jayden</span><div class="meter"><i id="lead"></i></div><b id="gap">4.3 m</b></div>
       <div class="combat-pad" id="combat-pad" hidden><button type="button" class="pad-action" data-action="strike" hidden><kbd>F</kbd> ${L('strike')}</button><button type="button" class="pad-action" data-action="parry" hidden><kbd>G</kbd> ${L('parry')}</button></div>
-      <div class="pads"><div>${command('left')}${command('right')}</div><div>${command('slide')}${command('jump')}</div></div>
-      <div class="touch-area touch-live">${touchKeys.map(k=>touchButton(k)).join('')}</div>
+      <div class="touch-area touch-live">${bossTouchKeys.map(k=>touchButton(k)).join('')}</div>
       <div id="hitflash"></div>
-      <div id="keytip" hidden>${t('← → 换道　 ↑ 跳跃　 ↓ 滑铲','← → Move   ↑ Jump   ↓ Slide')}</div>
+      <div id="keytip" hidden><span class="key-tip-desktop">${t('← → 换道　 ↑ 跳跃　 ↓ 滑铲','← → Move   ↑ Jump   ↓ Slide')}</span><span class="key-tip-touch">${t('左右滑动换道 · 上滑跳跃 · 下滑滑铲','Swipe left or right to move, up to jump, down to slide')}</span></div>
     </div>`);
     applyMobileLayout();
     bossPads=[...root.querySelectorAll('#combat-pad button,.touch-live :is([data-action=strike],[data-action=parry])')];
@@ -610,7 +608,7 @@ export function createUI(callbacks){
       case 'touch-cancel':touchDrag=null;settings();break;
       case 'touch-reset':touchDraft=touchDefaults();touchReset=true;paintTouch();break;
       case 'touch-save':if(screen==='touch-edit'){if(touchReset)delete opts.touchLayouts[touchEditingMode];else opts.touchLayouts[touchEditingMode]=touchDraft;save();settings();}break;
-      case 'touch-select':if(screen==='touch-edit'&&touchKeys.includes(value)){touchSelected=value;paintTouch();}break;
+      case 'touch-select':if(screen==='touch-edit'&&bossTouchKeys.includes(value)){touchSelected=value;paintTouch();}break;
       case 'rearView':case 'quality':case 'motion':case 'sfx':case 'music':case 'lang':case 'mute':choose(key,value);break;
       case 'back':back();break;
       case 'play':start(data.unlocked);break;

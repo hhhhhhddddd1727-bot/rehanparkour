@@ -2,7 +2,7 @@ import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
 import {createSim} from './sim.mjs?v=20';
 import {createView} from './scene.mjs?v=23';
-import {createUI} from './ui.mjs?v=22';
+import {createUI} from './ui.mjs?v=swipe24';
 import {createRace} from './race.mjs?v=23';
 import {createRaceFX} from './race-fx.mjs';
 

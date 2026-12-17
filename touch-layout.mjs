@@ -1,6 +1,7 @@
 
 const keys=Object.freeze(['left','right','slide','jump','strike','parry']);
 export const touchKeys=keys;
+export const bossTouchKeys=Object.freeze(['strike','parry']);
 const slots=[[.045,1],[.30,1],[.70,1],[.955,1],[.70,.45],[.955,.45]];
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 const unit=v=>typeof v==='number'&&Number.isFinite(v);
@@ -22,10 +23,10 @@ export function readTouchLayouts(source){
 export function touchCenter(p,w,h){
   return {x:p.size/2+p.x*Math.max(0,w-p.size),y:p.size/2+p.y*Math.max(0,h-p.size)};
 }
-export function moveTouch(draft,key,next,w,h){
+export function moveTouch(draft,key,next,w,h,activeKeys=keys){
   const p={x:clamp(next.x,0,1),y:clamp(next.y,0,1),size:clamp(Math.round(next.size),44,96)};
   const center=touchCenter(p,w,h);
-  if(keys.some(k=>{if(k===key)return false;const q=draft[k],c=touchCenter(q,w,h),gap=(p.size+q.size)/2+4;
+  if(activeKeys.some(k=>{if(k===key)return false;const q=draft[k],c=touchCenter(q,w,h),gap=(p.size+q.size)/2+4;
     return Math.abs(center.x-c.x)<gap&&Math.abs(center.y-c.y)<gap;}))return false;
   draft[key]=p;return true;
 }

@@ -241,23 +241,15 @@
 #hud #notice{font-size:.96em;bottom:calc(var(--bottom) + 4.4em);color:var(--paper);background:#0a1a1ecc}
 #hud #keytip{font-size:.9em;bottom:calc(var(--bottom) + 4.4em);font-weight:650;word-spacing:.15em}
 #hud #notice:not([hidden])~#keytip{display:none}
-#hud .pads{
-  display:none;position:absolute;left:var(--left);right:var(--right);bottom:var(--bottom);
-  justify-content:space-between;gap:8px;
-}
-#hud .pads>div{display:flex;align-items:center;gap:.85em}
-#hud .pads button{background:#091c21a8;border:1px solid #fdf0be87;box-shadow:0 .15em .7em #00101355,inset 0 1px #ffdaad42;
- width:clamp(48px,7.2vw,84px);height:clamp(48px,7.2vw,84px);font-size:1.38em;color:#fff7df}
-#hud .pads button[data-action=jump]{color:var(--amber)}#hud .pads button[data-action=slide]{color:var(--ice)}
-#hud .pads button:active{background:#093c43ed;border-color:var(--amber)}
+#hud .key-tip-touch{display:none}
 #hud #hitflash{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 44%,#d84026aa)}
 #ui.shielded #hitflash{background:radial-gradient(ellipse at center,transparent 44%,#50ebdda1)}
 #ui.wounded #hitflash,#ui.shielded #hitflash{opacity:1;animation:signal .42s both}
 #ui.capturing #hud{opacity:0;transition:opacity .19s}
 #ui.capturing #hud button{pointer-events:none}
 @media (pointer:coarse),(any-pointer:coarse){
-  #hud .pads{display:flex}
-  #hud #keytip{display:none}
+  #hud .key-tip-desktop{display:none}
+  #hud .key-tip-touch{display:inline}
 }
 @media (max-aspect-ratio:1/1) and (min-height:476px){
   #ui .menu{
@@ -288,7 +280,6 @@
   #hud .topbar{gap:.52em}
   #hud #pursuit{font-size:.92em;gap:.42em;padding:.5em .8em}
   #hud #pursuit .meter{width:16vw}
-  #hud .pads>div{gap:.46em}
 }
 @media(max-width:560px){
   #hud .distance strong{font-size:1.52em}
@@ -333,7 +324,6 @@
   #hud{font-size:13px}
   #hud #warning{top:calc(var(--top) + 3.35em);font-size:13px}
   #hud #powerups{flex-direction:column;font-size:12px;top:calc(var(--top) + 3.66em)}
-  #hud .pads button{width:48px;height:48px}
   #hud #pursuit{bottom:var(--bottom)}
   #hud #notice{bottom:calc(var(--bottom) + 3.6em)}
 }
@@ -443,7 +433,7 @@
 #hud .combat-pad kbd{color:#f3c775;margin-right:.15em;font:inherit}
 #hud .combat-pad button:active{background:#42625e}
 @media(pointer:coarse),(max-width:760px){
- #hud .combat-pad{bottom:calc(var(--bottom) + clamp(48px,7.2vw,84px) + .68rem)}
+ #hud .combat-pad{bottom:calc(var(--bottom) + 3.15rem)}
  #hud .combat-pad kbd{display:none}
 }
 
@@ -470,7 +460,7 @@
 #ui .touch-live{display:none;pointer-events:none;z-index:3}
 @media(pointer:coarse),(max-width:760px){
  #hud.custom-touch .touch-live{display:block}
- #hud.custom-touch .pads,#hud.custom-touch .combat-pad{display:none}
+ #hud.custom-touch .combat-pad{display:none}
 }
 #ui .touch-edit{position:absolute;inset:0;background:#071b22bc}
 #ui .touch-tools{position:absolute;top:var(--top);left:var(--left);right:var(--right);max-width:680px;margin-inline:auto;
