@@ -1,0 +1,696 @@
+// View-only adapter. All collisions, warnings and pursuit distance live in sim.
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {createEnvironment} from './environment.mjs';
+import {roadHeight} from './grade.mjs';
+import {createTrack} from './levels.mjs';
+import {skinById} from './skins.mjs';
+
+const PI=Math.PI, sin=Math.sin, cos=Math.cos;
+const sat=t=>Math.max(0,Math.min(1,t));
+const smooth=t=>{t=sat(t);return t*t*(3-2*t)};
+const mix=(a,b,t)=>a+(b-a)*t;
+const wrap=a=>Math.atan2(sin(a),cos(a));
+const fade=(dt,f)=>1-Math.exp(-f*dt);
+const vec=()=>new THREE.Vector3();
+const place=(out,p,dx,y,dz)=>out.set(p.x+dx*cos(p.yaw)+dz*sin(p.yaw), p.y+y, p.z-dx*sin(p.yaw)+dz*cos(p.yaw));
+const names=['rehan','jayden','jayden-menu'];
+const loops=new Set(['Idle','Run','Charge']);
+const clips=['Idle','Run','Jump','Slide','Turn','Stumble','Fall','Capture','Slam','Roar','Charge','Shield'];
+
+function release(root){
+  const parts=new Set();
+  root.traverse(o=>{
+    if(o.geometry)parts.add(o.geometry);
+    if(o.skeleton)parts.add(o.skeleton);
+    if(o.material)for(const m of [].concat(o.material)){
+      parts.add(m);for(const k in m)if(m[k]?.isTexture)parts.add(m[k]);
+    }
+  });
+  for(const x of parts)x.dispose();
+  root.removeFromParent();
+}
+
+function radial(stops){
+  const cv=document.createElement('canvas');cv.width=cv.height=128;
+  const c=cv.getContext('2d'),g=c.createRadialGradient(64,64,0,64,64,64);
+  for(const [r,a] of stops)g.addColorStop(r,'rgba(255,255,255,'+a+')');
+  c.fillStyle=g;c.fillRect(0,0,128,128);
+  const tex=new THREE.CanvasTexture(cv);return tex;
+}
+
+// A single moving orthographic key is shared by the ruins, foliage and actors.
+// Its frustum tracks the *centre line*, not the runner's lane changes.
+function daylight(rig,quality){
+  if(!rig)return;
+  const {sun,hemi,rimlight,sky,fog}=rig;
+  const c=sun.shadow.camera;
+  if(quality==='high'){
+    sun.shadow.mapSize.set(2048,2048);
+    Object.assign(c,{left:-17,right:17,top:22,bottom:-22,near:.4,far:84});
+    c.updateProjectionMatrix();sun.shadow.normalBias=.026;sun.shadow.bias=-.00014;
+    sun.shadow.radius=2.25;
+  }
+  fog.near=quality==='low'?5.5:8;
+  basin(rig);
+  rig.horizon=quality==='high'?95:quality==='medium'?78:64;
+  sky.material.uniforms.uCloud={value:1};
+  // World-locked sky. A blue zenith and soft angular cloud banks instead of
+  // a mobile light halo or a texture that turns with the camera.
+  sky.material.fragmentShader=`
+    varying vec3 vRay;
+    uniform vec3 uLow,uHigh,uWarm;uniform float uCloud;
+    float hash2(vec2 p){ vec3 q=fract(p.xyx*.1031);
+      q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z); }
+    float n2(vec2 p){
+      vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.-2.*f);
+      return mix(mix(hash2(i),hash2(i+vec2(1.,0.)),f.x),
+                 mix(hash2(i+vec2(0.,1.)),hash2(i+vec2(1.)),f.x),f.y);
+    }
+    void main(){
+      vec3 d=normalize(vRay);
+      float up=max(0.,d.y),v=max(dot(d,normalize(vec3(-19.,26.,13.))),0.);
+      vec3 col=mix(uLow,uHigh,pow(min(1.,up*1.75),.67));
+      if(d.y>.013&&uCloud>.01){
+        vec2 p=d.xz*vec2(1.5,2.25)/(up+.09);
+        float clouds=n2(p)*.53+n2(2.15*p)*.29+n2(4.57*p)*.13+n2(p*9.77)*.05;
+        col=mix(col,vec3(1.14,1.16,1.08),.62*uCloud*smoothstep(.45,.71,clouds)*smoothstep(.025,.20,up));
+      }
+      col+=uCloud*uWarm*(.26*pow(v,5.)+.74*pow(v,70.)+3.*smoothstep(.9992,.9996,v));
+      gl_FragColor=vec4(col,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+}
+// A drowned observatory under a brass sky. Reuse the existing basin's
+// draw and fog, but evaluate the ripples in world space so that the surface
+// doesn't slide with its camera-centred geometry. No textures or render targets.
+function basin(rig){
+  if(!rig.water?.material?.isMeshBasicMaterial)return;
+  const waves=rig.waves={value:new THREE.Vector3()};
+  rig.water.material.onBeforeCompile=shader=>{
+    shader.uniforms.uWaves=waves;
+    shader.vertexShader='varying vec2 vLake;\n'+shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+       vLake=(modelMatrix*vec4(transformed,1.)).xz;`);
+    shader.fragmentShader='varying vec2 vLake;uniform vec3 uWaves;\n'+shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `if(uWaves.x+uWaves.y>.001){
+         float t=uWaves.z;
+         vec2 p=vLake*vec2(1.81,3.72);
+         float a=sin(.52*p.x+.83*p.y+.86*t)+.61*sin(.7*p.x-.23*p.y-.57*t);
+         float b=sin(.83*p.x+2.05*p.y+.27*t+1.5*a);
+         float v=.5+.24*a+.11*b;
+         float glint=smoothstep(.85,.995,v)*(1.-smoothstep(20.,53.,length(cameraPosition.xz-vLake)));
+         vec3 jade=mix(vec3(.009,.024,.027),vec3(.038,.090,.101),v)+glint*vec3(.06,.12,.13);
+         vec3 silver=mix(vec3(.033,.074,.104),vec3(.165,.28,.33),v)+glint*vec3(.49,.40,.25);
+         outgoingLight=mix(outgoingLight,jade,uWaves.y);
+         outgoingLight=mix(outgoingLight,silver,uWaves.x);
+       }
+       #include <opaque_fragment>`);
+  };
+}
+// Sources are scene-linear colours via Three.Color; interpolate the atmosphere
+// over the 48 m transition strips so Infinite never hard-cuts at a turn.
+const weather=[
+  null,
+  // haze / sky / aureole / direct / dome / reflected / rim ; key, dome, rim, reach, cloud
+  [0xb7cbc6,0x367da1,0xffda9a,0xffe1b3,0xcce7f5,0xccad86,0xe3f6ff,3.42,1.52,.44,1,1],
+  [0xabc7ae,0x407e8a,0xffecab,0xffefba,0xd2f0df,0xbaab75,0xebffce,3.52,1.62,.51,.84,.89],
+  [0xbbc6c9,0x49677e,0xffe9cd,0xffe3b9,0xdbe8ff,0xb6a596,0xd1e2ff,3.08,1.79,.56,.96,.92],
+  [0x314151,0x111c29,0x253b4e,0xbdddf3,0xb9cfe2,0xeca173,0xffbc72,1.90,1.54,.73,.74,0],
+  [0xae5541,0x451f26,0xff8750,0xffc69e,0xd8c5c7,0xff7634,0xff9259,2.72,1.45,1.06,.78,.26],
+  [0x8098a5,0x2b425d,0xffd09b,0xffe5bd,0xd2ebf2,0xb5a799,0xd7f4ff,3.23,1.73,.68,1,.84],
+  [0xabb8ad,0x4b8290,0xffda99,0xffe0ae,0xbddfe7,0xc6a18b,0xd7faff,3.45,1.63,0.53,1,0.85],
+  [0x8bae8e,0x50979a,0xfff2b8,0xffe6a3,0xbfecca,0x7b9e6a,0xeeffdc,3.23,1.82,0.56,0.86,0.62],
+  [0xb7ccdc,0x6599c0,0xffecce,0xf5e9d8,0xd9ebff,0xa6b5c2,0xe0f6ff,3.11,1.78,0.71,0.79,0.95],
+  [0x554b42,0x201e28,0xc4743f,0xffb882,0xc3cbd0,0xd68652,0xfab773,2.05,1.42,0.72,0.78,0.1],
+  [0x8da6ae,0x345f78,0xffd8a4,0xffebb9,0xc0dcf1,0x819e9e,0xd8f4ff,2.9,1.79,0.66,0.92,1],
+  [0xc79470,0x587e94,0xffdfa9,0xffd1a0,0xffe5c3,0xc57b5b,0xffe7b8,3.22,1.62,0.55,0.94,0.72],
+  [0x51496a,0x151c44,0xff9bda,0xbbaefe,0xadcaff,0xbf599d,0x95ffff,2.55,1.48,0.85,1,0.12],
+  [0x3c3965,0x211a39,0x8c9dee,0xc4d6ff,0xc3d2ff,0x6572be,0x87f9ff,2.18,1.48,0.96,0.81,0],
+  [0xc6d7e1,0x6698bc,0xffedb2,0xffefc5,0xe6f5ff,0xc9bea7,0xffffff,3.4,1.62,0.57,1,1],
+  [0x77645f,0x3b3249,0xffb796,0xffc89d,0xcec3d9,0xa16f79,0xffecbc,3,1.58,0.81,0.92,0.5]
+].map(row=>row&&row.map((v,i)=>i<7?new THREE.Color(v):v));
+function relight(rig,track,s,y,time){
+  if(!rig)return;
+  const {sun,sky,fog,hemi,rimlight}=rig,at=track.sample(s.distance+6);
+  const grid=1/64;
+  const x=grid*Math.round(at.x/grid),z=grid*Math.round(at.z/grid);
+  sun.target.position.set(x,y,z);sun.position.set(x-19,y+26,z+13);
+  const d=s.distance, a=weather[track.themeAt(d-24)], b=weather[track.themeAt(d+24)];
+  const t=a===b?0:smooth((d-384*Math.round(d/384)+24)/48);
+  const U=sky.material.uniforms;
+  fog.color.copy(a[0]).lerp(b[0],t);U.uLow.value.copy(fog.color);
+  U.uHigh.value.copy(a[1]).lerp(b[1],t);
+  U.uWarm.value.copy(a[2]).lerp(b[2],t);
+  sun.color.copy(a[3]).lerp(b[3],t);
+  hemi.color.copy(a[4]).lerp(b[4],t);hemi.groundColor.copy(a[5]).lerp(b[5],t);
+  rimlight.color.copy(a[6]).lerp(b[6],t);
+  sun.intensity=mix(a[7],b[7],t);
+  hemi.intensity=mix(a[8],b[8],t);
+  rimlight.intensity=mix(a[9],b[9],t);
+  fog.far=rig.horizon*mix(a[10],b[10],t);
+  U.uCloud.value=mix(a[11],b[11],t);
+  if(rig.waves)rig.waves.value.set(mix(+(a===weather[6]),+(b===weather[6]),t),
+    mix(+(a===weather[4]),+(b===weather[4]),t),time);
+}
+// The route stores horizontal arclength. All visual contact points use exactly
+// the same graded surfaces as the paving, without changing collision timings.
+function onGrade(track,d,u=0){
+  const p=track.sample(d,u);
+  p.y+=roadHeight(track,d);
+  return p;
+}
+function alignShadow(mesh,track,d,yaw){
+  const slope=(roadHeight(track,d+.58)-roadHeight(track,d-.58))/1.16;
+  mesh.rotation.set(-PI/2+Math.atan(slope),yaw,0,'YXZ');
+}
+
+// A soft near-lens cutaway, not a teleport: Jayden keeps his own transform,
+// animation clock and cast shadow when crossing the camera behind the runner.
+// Coverage dithering keeps the skinned materials opaque and depth-correct.
+function sightline(model){
+  const weight={value:1};
+  const changed=new Set(),meshes=new Set(),cold=new Set();
+  model.traverse(o=>{
+    if(!o.isMesh)return;
+    meshes.add(o);cold.add(o);
+    const after=o.onAfterRender;
+    o.onAfterRender=function(...args){
+      after.apply(this,args);
+      cold.delete(o);
+    };
+    for(const m of [].concat(o.material)){
+      if(changed.has(m))continue;changed.add(m);
+      m.onBeforeCompile=shader=>{
+        shader.uniforms.uPursuit=weight;
+        shader.fragmentShader='uniform float uPursuit;\n'+shader.fragmentShader.replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+           if(uPursuit<.9999) {
+             float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+             if(noise>=uPursuit)discard;
+           }`);
+      };
+    }
+  });
+  weight.warmed=()=>cold.size===0;
+  weight.cold=()=>{for(const mesh of meshes)cold.add(mesh)};
+  return weight;
+}
+
+// Use bind-pose coordinates so the fabric mask follows the mesh in every clip.
+function jacket(model){
+  const dye={value:new THREE.Color()},enabled={value:0};
+  model.traverse(o=>{
+    if(!o.isSkinnedMesh)return;
+    // The base atlas is shared by skin, hair and cloth. A brown pixel does not
+    // mean it is jacket fabric: protect hand and head skin in every pose.
+    const joints=o.geometry.getAttribute('skinIndex'), weights=o.geometry.getAttribute('skinWeight');
+    const protect=o.skeleton.bones.map(b=>/^(Hand[._ -]?[LR]|Head|Neck)$/i.test(b.name));
+    const guard=new Uint8Array(joints.count);
+    for(let i=0;i<guard.length;i++){
+      const w=(protect[joints.getX(i)]?weights.getX(i):0)+(protect[joints.getY(i)]?weights.getY(i):0)+
+              (protect[joints.getZ(i)]?weights.getZ(i):0)+(protect[joints.getW(i)]?weights.getW(i):0);
+      guard[i]=Math.min(255,Math.round(w*255));
+    }
+    o.geometry.setAttribute('noJacketDye',new THREE.BufferAttribute(guard,1,true));
+    o.material.onBeforeCompile=shader=>{
+      shader.uniforms.jacketColor=dye;shader.uniforms.jacketOn=enabled;
+      shader.vertexShader='varying vec3 restPoint; varying float vNoJacketDye; attribute float noJacketDye;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>','#include <begin_vertex>\nrestPoint=position; vNoJacketDye=noJacketDye;');
+      shader.fragmentShader='varying vec3 restPoint; varying float vNoJacketDye; uniform vec3 jacketColor; uniform float jacketOn;\n'+shader.fragmentShader.replace(
+        '#include <map_fragment>',`#include <map_fragment>
+        if(jacketOn>.5){
+          vec3 c=diffuseColor.rgb;
+          float cloth=smoothstep(.76,.84,restPoint.y)*(1.-smoothstep(1.405,1.49,restPoint.y));
+          float brown=smoothstep(.03,.24,(c.r-c.b)/max(.01,c.r));
+          float cuff=1.-smoothstep(.28,.36,abs(restPoint.x))*(1.-smoothstep(.84,.94,restPoint.y));
+          float neck=(1.-smoothstep(.065,.118,abs(restPoint.x)))*smoothstep(1.29,1.36,restPoint.y);
+          float leather=cloth*(1.-neck)*brown*cuff*(1.-smoothstep(.31,.52,c.r))*(1.-smoothstep(.20,.50,vNoJacketDye));
+          diffuseColor.rgb=mix(c,jacketColor*dot(c,vec3(.9,1.1,.5)),leather);
+        }`);
+    };
+  });
+  return skin=>{
+    enabled.value=skin?.tint?1:0;
+    if(skin?.tint)dye.value.set(skin.tint);
+  };
+}
+
+class Cast {
+  constructor(name,gltf,world){
+    this.name=name;
+    this.root=new THREE.Group();this.root.name=name+'-stage';
+    this.model=gltf.scene;this.root.add(this.model);
+    this.mixer=new THREE.AnimationMixer(this.model);
+    this.actions={};this.active=null;this.current='';
+    let skins=0;
+    this.model.traverse(o=>{
+      if(!o.isMesh)return;
+      o.castShadow=true;o.receiveShadow=true;
+      if(o.isSkinnedMesh){skins++;o.frustumCulled=false;}
+    });
+    for(const clip of gltf.animations){
+      const key=clips.find(n=>n.toLowerCase()===clip.name.toLowerCase())||
+        clips.find(n=>new RegExp('(?:^|[^a-z])'+n+'(?:[^a-z]|$)','i').test(clip.name));
+      if(key)this.actions[key]=this.mixer.clipAction(clip);
+    }
+    if(!skins||!this.actions.Run||!this.actions.Idle){
+      throw new Error(name+' GLB requires a skinned mesh and Idle/Run clips. Found '+skins+' skins; '+gltf.animations.map(c=>c.name).join(', '));
+    }
+    if(name==='jayden')this.coverage=sightline(this.model);
+    if(name==='rehan')this.applySkin=jacket(this.model);
+    this.skins=skins;world.add(this.root);
+  }
+  pose(request,dt,seconds=0,rate=1){
+    const key=this.actions[request]?request:(request==='Capture'?'Idle':'Run');
+    const next=this.actions[key];
+    if(this.active!==next){
+      const prior=this.active, t=key==='Jump'||key==='Slide'?.065:.11;
+      next.reset();next.enabled=true;next.setEffectiveWeight(1);
+      const repeat=loops.has(key);
+      next.setLoop(repeat?THREE.LoopRepeat:THREE.LoopOnce,repeat?Infinity:1);
+      next.clampWhenFinished=!repeat;
+      if(prior){prior.fadeOut(t);next.fadeIn(t)}
+      next.play();
+      this.active=next;this.current=key;
+    }
+    next.timeScale=seconds?next.getClip().duration/seconds:rate;
+    this.mixer.update(dt);
+  }
+  reset(){
+    this.mixer.stopAllAction();this.current='';this.active=null;
+  }
+  dispose(){
+    this.reset();this.mixer.uncacheRoot(this.model);release(this.root);
+  }
+}
+
+function decal(map,color,opacity){
+  const mat=new THREE.MeshBasicMaterial({color,map,opacity,depthWrite:false,transparent:true,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3});
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),mat);mesh.rotation.x=-PI/2;return mesh;
+}
+
+class Trail {
+  constructor(world){
+    this.root=new THREE.Group();world.add(this.root);
+    const soft=radial([[0,.95],[.43,.65],[.78,.16],[1,0]]);
+    this.shadows=[decal(soft,0x160b16,.57),decal(soft,0x160b16,.65)];
+    this.aura=decal(radial([[0,.05],[.7,.27],[.8,1],[.92,.14],[1,0]]),0x58ebff,.95);
+    this.bossAura=this.aura.clone();this.bossAura.material=this.aura.material.clone();
+    this.root.add(...this.shadows,this.aura,this.bossAura);
+    this.bubble=new THREE.Mesh(new THREE.SphereGeometry(1,28,18),
+      new THREE.ShaderMaterial({
+        uniforms:{tint:{value:new THREE.Color(0x9ee2cc)},t:{value:0},power:{value:.65}},
+        vertexShader:'varying vec3 N; varying vec3 V;void main(){vec4 p=modelViewMatrix*vec4(position,1.);N=normalize(normalMatrix*normal);V=-p.xyz;gl_Position=projectionMatrix*p;}',
+        fragmentShader:'uniform vec3 tint;uniform float t;uniform float power;varying vec3 N;varying vec3 V;void main(){float a=pow(1.-abs(dot(normalize(N),normalize(V))),4.8);gl_FragColor=vec4(tint,power*(.005+a*(.56+.08*sin(t*7.))));}',
+        transparent:true,blending:THREE.AdditiveBlending,depthWrite:false
+      }));
+    this.root.add(this.bubble);
+    this.bossBubble=this.bubble.clone();
+    this.bossBubble.material=this.bubble.material.clone();this.bossBubble.material.uniforms.tint.value.set(0xff7538);
+    this.root.add(this.bossBubble);
+    const g=new THREE.BufferGeometry();this.buf=new Float32Array(72*3);
+    g.setAttribute('position',new THREE.BufferAttribute(this.buf,3).setUsage(THREE.DynamicDrawUsage));
+    this.dust=new THREE.Points(g,new THREE.PointsMaterial({size:.22,map:soft,transparent:true,opacity:.5,depthWrite:false,color:0xe8c694}));
+    this.dust.frustumCulled=false;
+    this.root.add(this.dust);
+  }
+  frame(s,a,b,landA,landB,menu,hero,lift,quality,t){
+    const running=!menu&&s.status==='running';
+    const [m,n]=this.shadows;
+    m.position.set(a.x,landA+.035,a.z);n.position.set(b.x,landB+.035,b.z);
+    m.scale.set(1.2+.2*lift,1.36+.2*lift,1);n.scale.set(1.86,1.9,1);
+    m.material.opacity=.58-.2*Math.min(1.5,lift);
+    this.aura.visible=running&&!!(s.boost||s.shield||s.glint||s.magnet);
+    this.aura.position.copy(m.position);this.aura.position.y+=.03;
+    this.aura.material.color.set(s.glint?0xffffff:s.shield?0x4df5fc:s.boost?0xf2ca49:0xf080ff);
+    this.aura.scale.setScalar(1.5+.08*sin(t*8));this.aura.material.opacity=.55;
+    this.bossAura.visible=running&&!!(s.charge||s.armor||s.final||s.warning?.type==='charge');
+    this.bossAura.position.copy(n.position);this.bossAura.position.y+=.04;
+    this.bossAura.scale.setScalar(2.2+.22*sin(t*9));
+    this.bossAura.material.color.set(s.armor?0xffb459:0xff3933);
+    this.bubble.visible=running&&!!s.shield;
+    this.bubble.position.copy(a);this.bubble.position.y+=s.slide?.45:.92;
+    this.bubble.scale.set(.82,s.slide?.59:1.1,1.08);
+    this.bubble.material.uniforms.t.value=t;
+    this.bubble.material.uniforms.power.value=.135+.72*smooth((s.shield-7.42)/.46);
+    if(s.shield&&!s.glint)this.aura.material.opacity=.13+.35*smooth((s.shield-7.42)/.46);
+    this.bossBubble.visible=running&&!!s.armor;
+    this.bossBubble.position.copy(b);this.bossBubble.position.y+=1.08;
+    this.bossBubble.scale.set(1.14,1.43,1.12);this.bossBubble.material.uniforms.t.value=t;
+    this.dust.visible=running&&quality!=='low';
+    if(!this.dust.visible)return;
+    const count=quality==='high'?72:36;
+    const dx=sin(hero.yaw),dz=cos(hero.yaw),bs=s.boost?1.65:1,fallen=s.slide>0;
+    const catchStep=sin(PI*sat(((s.nearMissUntil||0)-s.time)/.22));
+    this.dust.material.size=.135+.08*catchStep;
+    this.dust.material.opacity=.34+.26*catchStep;
+    this.dust.material.color.set(s.boost?0xffda69:s.theme===5?0xff8f49:0xd7bd98);
+    for(let i=0;i<count;i++){
+      const v=(t*2.72+i*.61803399)%1;
+      const x=(.15+(.13+.46*v+.55*catchStep)*Math.abs(sin(i*86.3)))*(i%2?1:-1);
+      const z=v*(s.speed*.29)*bs+sin(i)*.15;
+      this.buf[3*i]=a.x+dx*z+dz*x;
+      this.buf[3*i+1]=landA+(lift>.35?-2:.05+v*(1-v)*(.21+Math.abs(sin(i*47)))*(fallen?2.8:1));
+      this.buf[3*i+2]=a.z+dz*z-dx*x;
+    }
+    this.dust.geometry.setDrawRange(0,count);
+    this.dust.geometry.attributes.position.needsUpdate=true;
+  }
+  dispose(){release(this.root)}
+}
+
+export async function createView(canvas,quality='high'){
+  const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance',alpha:false,stencil:false});
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  renderer.shadowMap.type=THREE.PCFShadowMap;
+  const world=new THREE.Scene(),cam=new THREE.PerspectiveCamera(54,1,.075,265);
+  world.background=new THREE.Color(0x213134);
+  const fill=new THREE.PointLight(0xffede2,6.2,10,1.8);world.add(fill);
+  const trail=new Trail(world);
+  let env=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
+  let heading=0,focusX=0,life=true,open=false,tension=0,roll=0,ripple=0;
+  let frozenState=null,lastDpr=0;
+  const cameraPos=vec(),focus=vec(),a=vec(),b=vec(),origin=vec();
+  const cutFrom=vec(),aimFrom=vec();
+  let fovFrom=54;
+  const actors={},load=new GLTFLoader();
+  let crouch=null;
+  const missing=()=>names.filter(n=>n==='jayden-menu'?!crouch:!actors[n]);
+  let ready=false;
+  function mount(source){
+    env?.dispose();ready=false;
+    const current=env=createEnvironment(world,source,quality);
+    renderer.toneMapping=THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure=1.07;
+    daylight(current.lighting,quality);
+    view.environmentReady=Promise.resolve(current.ready??true).then(ok=>{
+      if(!life||current!==env)return false;
+      if(!ok)throw Error('Missing environmental surface maps. Please extract the complete game folder.');
+      ready=true;
+      return true;
+    });
+  }
+  let preview=false,outfit=skinById('classic');
+  const runners=new Map(),pending=new Map();
+  function selectRunner(){
+    const next=runners.get(outfit.model||'rehan')||runners.get('rehan');
+    if(!next)return;
+    if(actors.rehan!==next){
+      actors.rehan?.root.removeFromParent();
+      world.add(next.root);
+      next.reset();actors.rehan=next;
+    }
+    next.applySkin?.(outfit);
+    frozenState=null;
+  }
+  async function loadRunner(model){
+    try{
+      const asset=await load.loadAsync(new URL('./assets/characters/'+model+'.glb?v=rig2',import.meta.url).href);
+      if(!life){release(asset.scene);return false}
+      const runner=new Cast(model,asset,world);
+      runner.root.removeFromParent();
+      runners.set(model,runner);
+      if(outfit.model===model&&runners.has('rehan'))selectRunner();
+      return true;
+    }catch(error){
+      console.warn('Skin unavailable',model,error);
+      return false;
+    }finally{pending.delete(model)}
+  }
+  const view={
+    setSkin(id,inShop=false){
+      preview=inShop;outfit=skinById(id);
+      const model=outfit.model;
+      if(model&&!runners.has(model)){
+        if(!pending.has(model))pending.set(model,loadRunner(model));
+        selectRunner();
+        return pending.get(model);
+      }
+      selectRunner();
+    },
+    renderer,actors,waiting:names.slice(),loaded:false,
+    setMotion(enabled){motion=enabled!==false;frozenState=null},
+    setQuality(q){
+      const next=['low','medium','high'].includes(q)?q:'high';
+      if(next===quality&&env)return;
+      if(quality!==next)actors.jayden?.coverage.cold();
+      quality=next;
+      renderer.shadowMap.enabled=quality==='high';
+      if(env){env.dispose();env=null;track=null}
+      view.resize();
+    },
+    resize(){
+      const width=Math.max(1,canvas.clientWidth||innerWidth),height=Math.max(1,canvas.clientHeight||innerHeight);
+      const scale=quality==='high'?1.5:quality==='medium'?1:.73;
+      const pixels=quality==='high'?2304000:quality==='medium'?1480000:960000;
+      const dpr=Math.min(devicePixelRatio||1,scale,Math.sqrt(pixels/(width*height)));
+      frozenState=null;
+      if(w===width&&h===height&&lastDpr===dpr)return;
+      w=width;h=height;aspect=w/h;lastDpr=dpr;
+      // Apply the final drawing buffer size once, not one old-size allocation
+      // followed by another resize at the just-changed pixel ratio.
+      renderer.setDrawingBufferSize(w,h,dpr);
+      cam.aspect=aspect;cam.updateProjectionMatrix();
+    },
+    async reload(){
+      if(open||!life)return false;
+      open=true;
+      await Promise.all(missing().map(async n=>{
+        try{
+          const asset=await load.loadAsync(new URL('./assets/characters/'+n+'.glb'+(n==='rehan'?'?v=rig2':''),import.meta.url).href);
+          if(life&&n==='jayden-menu'){
+            crouch=asset.scene;
+            crouch.scale.setScalar(1.42);
+            crouch.visible=false;
+            crouch.traverse(o=>{if(o.isMesh)o.castShadow=o.receiveShadow=true});
+            world.add(crouch);
+          }else if(life){
+            actors[n]=new Cast(n,asset,world);
+            if(n==='rehan'){
+              runners.set(n,actors[n]);
+              selectRunner();
+            }
+          }
+          else release(asset.scene);
+        }catch(e){console.warn('Character '+n+' unavailable',e)}
+      }));
+      open=false;
+      view.waiting=missing();view.loaded=!view.waiting.length;
+      return view.loaded;
+    },
+    render(s,dt=0,menu=false,home=menu){
+      if(!life)return;
+      dt=Math.max(0,Math.min(.12,dt));
+      const still=dt===0&&!menu;
+      // Paused and results views deliberately pass dt=0 and do not tick
+      // the simulation. Their already-drawn frame remains in the canvas.
+      if(still&&frozenState===s&&ready&&track===s.track)return;
+      time+=dt;
+      const fresh=track!==s.track;
+      if(fresh){
+        track=s.track;
+        if(!env)mount(track);
+        heading=track.sample(s.distance).yaw;focusX=s.x;
+        for(const cast of Object.values(actors))cast.reset();
+      }
+      if(!ready)return;
+      const end=!menu&&s.status==='caught';
+      const next=menu?'menu':end?'end':'race';
+      const switched=fresh||next!==mode;mode=next;
+      env.update(s,dt,motion);
+      const p1=actors.rehan,p2=actors.jayden;
+      const shopping=menu&&preview;
+      if(p2)p2.root.visible=!menu;
+      if(crouch)crouch.visible=menu&&home&&!shopping;
+      const portrait=aspect<1.04, reduced=motion?1:0;
+      const at=onGrade(track,s.distance,s.x),bt=onGrade(track,s.bossDistance,s.bossX);
+      relight(env.lighting,track,s,at.y,time);
+      if(p2)p2.coverage.value=1;
+      let ya=at.yaw,yb=bt.yaw,tiltA=0,tiltB=0,groundA=at.y,groundB=bt.y,lift=s.jumpHeight;
+      let fov=portrait?62:53, offsetX=0,offsetY=0;
+      if(menu){
+        const d=onGrade(track,4,0),breath=.21*sin(time*.48)*reduced;
+        place(a,d,.56,0,0);place(b,d,-.58,0,.13);
+        if(crouch){
+          crouch.position.copy(b);
+          crouch.rotation.y=d.yaw+.25;
+        }
+        lift=0;ya=d.yaw+PI-.30+.08*sin(time*.68)*reduced;yb=d.yaw+PI+.31;
+        groundA=groundB=d.y;
+        fov=44;
+        const depth=portrait?Math.max(6.3,3.8/aspect):Math.max(3.52,4.72/aspect);
+        place(cameraPos,d,.12+breath,1.10+.055*sin(.9*time)*reduced,depth+.06*sin(.55*time)*reduced);
+        place(focus,d,-.04,1.02,-.1);
+        offsetX=portrait?0:-w*(aspect<1.32?.196:.20);
+        offsetY=portrait?h*.211:-h*.016;
+        if(shopping){
+          const tall=aspect<=1;
+          place(a,d,0,0,0);
+          ya=d.yaw+PI-.23+.25*sin(time*.8)*reduced;
+          // Longer portrait lens at the same projected scale. Hands and the face
+          // no longer acquire extra perspective stretch at the shop framing.
+          fov=39;
+          const portraitDolly=Math.tan(22*PI/180)/Math.tan(fov*.5*PI/180);
+          place(cameraPos,d,0,1.02,portraitDolly*(tall?Math.max(4.55,2.05/aspect):2.91));
+          place(focus,d,0,.91,0);
+          offsetX=tall?0:-w*.216;
+          offsetY=tall?h*.148:0;
+        }
+        p1?.pose('Idle',dt);
+      } else if(end){
+        // A sports-comedy victory lift staged to the animations' contact frames.
+        const t=s.endTime,lunge=smooth((t-.06)/.51),liftBeat=smooth((t-.85)/.50);
+        lift=1.45*liftBeat+.065*sin(10*t)*liftBeat;
+        // Pivot the runner at the grasp, not at his feet. Sweep into the
+        // inside of the track so both faces stay visible in all lanes.
+        const side=s.x>.12?-1:1;
+        tiltA=-side*(.38+.055*sin(9*t))*liftBeat;
+        place(a,at,1.02*sin(tiltA),lift+1.02*(1-cos(tiltA)),0);
+        place(b,at,mix((s.bossX-s.x)*.32,0,lunge),0,1.42-.47*lunge-.65*liftBeat);
+        ya=yb=at.yaw;groundB=groundA;
+        
+        // Pick up the actual tracking lens, then pass the inside shoulder.
+        // A centred rear shot at contact would hide Rehan behind Jayden.
+        if(switched){cutFrom.copy(cam.position);aimFrom.copy(focus);fovFrom=cam.fov}
+        const spin=smooth((t-.08)/1.07),angle=motion?mix(.90,2.40,spin):2.40;
+        const radius=portrait?5.9:5.28;
+        place(cameraPos,at,side*3.05*sin(angle),mix(2.98,1.40,spin),radius*cos(angle)+.21);
+        place(focus,at,0,mix(1.02,1.73,liftBeat),.22);
+        fov=portrait?62:54;
+        if(motion&&!fresh&&t<.19){
+          const dolly=smooth(t/.19);
+          cameraPos.lerpVectors(cutFrom,cameraPos,dolly);
+          focus.lerpVectors(aimFrom,focus,dolly);fov=mix(fovFrom,fov,dolly);
+        }
+        p1?.pose(t<.51?'Fall':'Capture',dt,t<.51?1.5:1.90);
+        p2?.pose('Capture',dt,2.4);
+      } else if(s.opening!==undefined){
+        const t=s.opening,arc=smooth((t-.18)/.82),angle=PI*arc;
+        a.set(at.x,at.y,at.z);b.set(bt.x,bt.y,bt.z);
+        p1?.pose('Run',dt,0,s.speed/9.7);
+        p2?.pose(t<.62?'Charge':'Run',dt,0,(s.speed+2.5*sin(2*PI*t))/10);
+        const side=sin(angle),behind=smooth((arc-.52)/.48);
+        const dx=Math.min(3.38,mix(.1,portrait ? -.28 : 2.42,behind)+3.18*side);
+        const dz=mix(portrait?-4.6:-3.12,portrait?7.6:7.2,(1-cos(angle))*.5);
+        place(cameraPos,at,dx,mix(.88,2.33,arc)+.45*side,dz);
+        place(focus,at,mix(.42,-.39,arc),1.08+.28*arc,mix(.52,-1.05,arc)+(portrait?1.27:1.05)*side);
+        fov=mix(portrait?68:48,portrait?66:59,arc)+side*(portrait?32:12);
+      } else {
+        a.set(at.x,at.y+lift,at.z);b.set(bt.x,bt.y,bt.z);
+        ya+=(-s.lean*.16-s.turnDir*.13*sin(PI*s.turn/.4));
+        tiltA=-.115*s.lean-s.turnDir*.22*sin(PI*s.turn/.4);
+        tiltB=0;
+        if(motion&&s.nearMissUntil>s.time){
+          const twitch=sin(PI*sat((s.nearMissUntil-s.time)/.22));
+          const away=s.x>0?1:-1;
+          ya+=away*.11*twitch;tiltA-=away*.065*twitch;
+        }
+        if(motion&&s.moveLeft){
+          const effort=sin(PI*sat(s.moveLeft/.35));
+          ya+=(s.move==='parry'?-.52:.54)*effort;
+          tiltA+=(s.move==='stomp'?-.26:.25)*effort;
+        }
+        const move=s.phase, speed=s.speed;
+        const action=move==='jump'?'Jump':move==='slide'?'Slide':move==='turn'?'Turn':move==='stumble'?'Stumble':'Run';
+        p1?.pose(action,dt,({Jump:.84,Slide:.69,Turn:.42,Stumble:.64})[action],Math.min(1.53,speed/9.7));
+        const soon=s.warning;
+        const strike=s.slam>0||(soon?.type==='slam'&&soon.seconds<.78);
+        const attack=strike?'Slam':s.roar>0?'Roar':s.charge>0||s.encounter?.kind==='chase'?'Charge':s.armor>3.6?'Shield':'Run';
+        p2?.pose(attack,dt,({Slam:1.2,Roar:1.35,Shield:1.4})[attack],Math.min(1.68,Math.max(.82,s.bossPace/10)));
+        // Smoothly rotate around the player at a bend. Sample both sides so
+        // the camera starts panning before the 90-degree apex, never through it.
+        const pre=track.sample(s.distance-3.2,0).yaw,post=track.sample(s.distance+4.5,0).yaw;
+        const desired=pre+.5*wrap(post-pre);
+        heading=switched?at.yaw:heading+wrap(desired-heading)*fade(dt,14);
+        focusX=switched?s.x:mix(focusX,s.x,fade(dt,8.5));
+        // The first obstacle is at 40 m. Ease from a two-shot to Rehan's
+        // shoulders well ahead of the first decision, including on touch.
+        const intro=motion?1-smooth((s.distance-2)/15.5):0;
+        const hurt=smooth((3.55-s.gap)/1.55);
+        const forecast=s.warning?.type;
+        const threat=attack!=='Run'||forecast==='slam'||forecast==='charge';
+        const lean=smooth(Math.abs(wrap(post-pre))/1.57);
+        const chase=motion?Math.max(hurt*.68,threat?.83:0,s.stumble>0?1:0):0;
+        tension=switched?chase:mix(tension,chase,fade(dt,chase>tension?5.4:3.35));
+        // Regaining distance leaves the boss behind the near plane. At
+        // a chase beat pull laterally instead of zooming out perpetually.
+        const cp=s.distance-s.checkpoint;
+        const glance=motion&&s.checkpoint>0&&cp<18?smooth(cp/5.75)*(1-smooth((cp-9.25)/8.75)):0;
+        const reveal=Math.max(intro,tension,glance)*(1-.77*lean);
+        const flex=portrait?Math.min(1.65,1/aspect):1;
+        const travel=(portrait?4.38+.58*(flex-1):3.96)+.48*lean+.17*lift;
+        const dist=mix(travel,Math.max(travel,Math.min(7.8,s.gap+(portrait?3.35:2.95))),reveal);
+        const shift=(portrait?(.85-.56*intro):2.31)*reveal;
+        const axis=onGrade(track,s.distance,focusX*(portrait?.57:.31));
+        axis.yaw=heading;
+        const bob=reduced*.012*sin(2*PI*2.92*s.time);
+        const shake=reduced*s.shake*.115;
+        const y=mix(2.54+(portrait?.34:0),3.13-.8*intro,reveal)+.30*lean;
+        const slow=mix(0,.16,Math.min(1,s.slide*9))*reduced;
+        roll=switched?0:mix(roll,reduced*(-s.lean*.015+wrap(post-pre)*.020),fade(dt,10));
+        ripple=switched?0:mix(ripple,slow,fade(dt,12));
+        const dy=lift*.18-ripple;
+        const grade=(roadHeight(track,s.distance+5)-roadHeight(track,s.distance-5))*.10;
+        place(cameraPos,axis,shift+.11+shake*sin(time*112),y+dy+bob+shake*cos(time*97)-grade*dist*.53,dist);
+        place(focus,axis,-.39*reveal,1.04+dy+.32*intro+grade*1.25,-2.30+intro*1.25);
+        fov=(portrait?65:58)+reduced*((speed-9)*.43+lean*2)+1.15*reveal;
+        if(p2){
+          const dz=dist-s.gap;
+          // When a lane swap puts Jayden on the runner's line of sight, the
+          // cutaway is based on projected separation, not the scripted gap.
+          const lateral=s.bossX-s.x-((shift+.11+focusX*(portrait?.57:.31)-s.x)*s.gap/dist);
+          const clear=smooth((Math.abs(lateral)-.32)/.30);
+          const visibility=smooth((dz-1.37)/.48)*clear;
+          p2.coverage.value=visibility;
+          // The shader discards every fragment when coverage is zero. On
+          // shadow-free presets, skip the mesh submission entirely; the
+          // separate contact shadow and all animation/game state are intact.
+          // Submit every live mesh once before skipping it. Otherwise the
+          // first on-screen chase beat has to upload/compile the entire GLB.
+          if(visibility===0&&!renderer.shadowMap.enabled&&p2.coverage.warmed())p2.root.visible=false;
+        }
+      }
+      if(p1){p1.root.position.copy(a);p1.root.rotation.set(0,ya,tiltA,'YXZ')}
+      if(p2){p2.root.position.copy(b);p2.root.rotation.set(0,yb,tiltB,'YXZ')}
+      // Light caught by wet paving and warm stone keeps the brown jacket
+      // legible under the darkest lintels, without an emissive silhouette.
+      const follow=!menu&&!end;
+      place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},follow?.77:1.2,follow?1.73:2.42,follow?2.05:-1.8);
+      // Reuse, rather than add, a light for soft frontal fill during outfit preview.
+      // The race and every other district keep their existing lighting parameters.
+      if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
+      fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
+      trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
+      trail.shadows[1].visible=!menu||!!crouch?.visible;
+      for(const mesh of [trail.shadows[0],trail.aura])alignShadow(mesh,track,menu?4:s.distance,at.yaw);
+      for(const mesh of [trail.shadows[1],trail.bossAura])alignShadow(mesh,track,menu?4:s.bossDistance,bt.yaw);
+      if(p2&&p2.coverage.value<.35)trail.bossBubble.visible=trail.bossAura.visible=false;
+      cam.position.copy(cameraPos);cam.lookAt(focus);
+      if(!menu&&!end&&motion)cam.rotateZ(roll);
+      cam.fov=fov;
+      if(menu)cam.setViewOffset(w,h,offsetX,offsetY,w,h);
+      else if(cam.view?.enabled)cam.clearViewOffset();
+      else cam.updateProjectionMatrix();
+      renderer.render(world,cam);
+      frozenState=still?s:null;
+    },
+    dispose(){
+      if(!life)return;
+      life=false;env?.dispose();trail.dispose();for(const cast of new Set([...Object.values(actors),...runners.values()]))cast.dispose();
+      runners.clear();pending.clear();if(crouch)release(crouch);
+      renderer.dispose();
+    }
+  };
+  view.setQuality(quality);
+  // Decode surfaces alongside the GLBs instead of racing the first drawn frame.
+  mount(createTrack(1));
+  view.assetsReady=Promise.all([view.reload(),view.environmentReady]).then(([cast,maps])=>cast&&maps);
+  return view;
+}
+
+

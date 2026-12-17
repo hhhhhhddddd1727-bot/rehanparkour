@@ -1,0 +1,306 @@
+// Frame-rate independent, deterministic pursuit. Rendering never decides a hit.
+import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mjs';
+import {createTrack,LEVELS} from './levels.mjs';
+
+const STEP=1/120;
+const JUMP=.84, SLIDE=.69, LANE=.20;
+const BOSS_LEVELS=new Set([6,16]);
+const ITEMS=new Set(['coin','shield','magnet','boost']);
+const WARN=new Set(['turn','block','low','high','slam','charge','roar','armor','final']);
+const TIMERS=['slide','turn','stumble','shield','magnet','boost','armor','charge','roar','final','shake','glint','slam','counter'];
+const clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
+const ease=t=>t*t*(3-2*t);
+const occupied=(r,x,w=.93)=>!r.lanes?.length || r.lanes.some(i=>Math.abs(x-2*i)<=w);
+const hasGround=s=>s.jump<=0;
+// Preserve the first six levels' timings. For the expansion, increase
+// opening speed gradually rather than starting beyond the 17 m/s speed cap.
+const basePace=(l,d,L)=>l===0 ? 9.75+5.95*(1-Math.exp(-d/1600))
+  : l<=6 ? 8.9+.94*(l-1)+1.4*d/L
+  : 13.8+.20*(l-7)+1.30*d/L;
+
+export function createSim(level=1,seed=1234){
+  if(!Number.isInteger(level)||level<0||level>LEVELS.length)throw new RangeError(`Course id must be 0..${LEVELS.length}`);
+  return new Pursuit(level,seed>>>0);
+}
+
+class Pursuit {
+  constructor(level,seed){
+    this.level=level;this.seed=seed;
+    this._init(null);
+  }
+  _init(cp){
+    const s=this;
+    s.track=createTrack(s.level,s.seed);
+    s.length=s.track.length;
+    s.distance=cp?.distance??0;
+    s.track.ensure(s.distance);
+    s.theme=s.track.themeAt(s.distance);
+    s.coinGoal=s.level?Math.ceil(.6*(s.track.totalCoins??s.track.coins??s.track.rows.filter(r=>r.type==='coin').length)):Infinity;
+    s.status='running';s.endTime=0;s.stars=0;
+    s.time=cp?.time??0;s.coins=cp?.coins??0;
+    s.score=cp?.score??0;s._bonus=cp?.bonus??0;
+    s.hits=cp?.hits??0;
+    s._save=cp;s.checkpoint=s.distance;
+    s.retried=!!cp;
+    s.speed=basePace(s.level,s.distance,s.length);
+    s.gap=cp?5.6:4.25;
+    s.lane=0;s.x=0;s._origin=0;s._change=0;s.lean=0;
+    s.jump=0;s.jumpHeight=0;s._drop=false;s._buffer=0;
+    s.move=null;s.moveLeft=0;s.cooldown=0;s.attackCount=0;
+    s.warning=null;s._warnId=null;s._commit=null;s._chargeTarget=0;
+    s.turnDir=0;s._threat=0;s._relief=0;s._rush=0;s._step=0;s._stomp=0;
+    s.bossX=-.78;s.bossDistance=s.distance-s.gap;s.bossPace=s.speed;
+    s.events=[];
+    resetEncounters(s,cp?.encounters);
+    for(const key of TIMERS)s[key]=0;
+    if(cp)for(const r of s.track.rows)if(r.d<=s.distance){r.done=true;if(ITEMS.has(r.type))r.hit=true}
+    s._look();
+  }
+  get y(){return this.jumpHeight}
+  // Optional counters are confined to the two authored Jayden finales.
+  get bossAction(){
+    if(this.status!=='running'||!BOSS_LEVELS.has(this.level))return '';
+    if(this.warning?.type==='charge'&&!this.warning.committed)return 'parry';
+    return this.counter>0?'strike':'';
+  }
+  get sliding(){return this.slide>0}
+  get phase(){
+    return this.status==='caught'?'capture':this.status==='won'?'won':
+      this.jump>0?'jump':this.slide>0?'slide':this.stumble>0?'stumble':this.turn>0?'turn':'run';
+  }
+  retry(){
+    this._init(this.status==='caught'?this._save:null);
+    return this;
+  }
+  _emit(type,detail){
+    if(this.events.length===96)this.events.splice(0,48);
+    this.events.push(detail?{type,...detail}:{type});
+  }
+  drain(){return this.events.splice(0)}
+  input(action){
+    const s=this;
+    if(s.status!=='running')return false;
+    if(action==='strike'||action==='parry'){
+      if(s.bossAction!==action||s.cooldown>0||s.slide>0||s.stumble>0||!hasGround(s))return false;
+      const move=action==='parry'?'parry':'punch';
+      s.move=move;s.moveLeft=move==='parry'?.30:.32;s.cooldown=.48;
+      s._emit('attackStart',{move});
+      if(action==='strike'){
+        s.counter=0;s._rush=0;s._bonus+=125;s.attackCount++;
+        s._relief+=s.armor ? .45 : 1.15;
+        s._emit('attackHit',{move,kind:'bossStrike',points:125});
+      }
+      return true;
+    }
+    if(action==='left'||action==='right'){
+      const dir=action==='left'?-1:1;
+      // Deliberate direction commitment, with time to correct a wrong gesture.
+      if(s.warning?.type==='turn'){
+        if(dir!==s.warning.dir)return false;
+        if(s._commit!==s._warnId){s._commit=s._warnId;s.warning.committed=true;s._emit('lane',{dir,commit:true});}
+        return true;
+      }
+      const lane=clamp(s.lane+dir,-1,1);
+      if(lane===s.lane)return false;
+      s._origin=s.x;s._change=LANE*Math.max(.55,Math.abs(lane*2-s.x)/2);
+      s._duration=s._change;s.lane=lane;
+      s._emit('lane',{dir});return true;
+    }
+    if(action==='jump'){
+      if(!hasGround(s)){
+        if(s.jump<=.112){s._buffer=.13;return true}
+        return false;
+      }
+      s.slide=0;s.jump=JUMP;s._drop=false;s._buffer=0;s._emit('jump');return true;
+    }
+    if(action==='slide'){
+      if(s.slide>0)return false;
+      if(s.jump>0){s._drop=true;s.jump=Math.min(s.jump,JUMP-s.jump);s._buffer=0;if(!s.jump){s._drop=false;return s.input(action)}return true}
+      s.slide=SLIDE;s._emit('slide');return true;
+    }
+    return false;
+  }
+  update(dt){
+    if(!Number.isFinite(dt)||dt<=0)return;
+    // The browser uses a fixed-step accumulator. Subdivide independent callers too.
+    let remaining=dt;
+    while(remaining>1e-10 && this.status==='running'){
+      const part=Math.min(STEP,remaining);
+      this._tick(part);remaining-=part;
+    }
+    if(this.status!=='running')this.endTime+=remaining;
+  }
+  _tick(dt){
+    const s=this;
+    s.time+=dt;
+    s.moveLeft=Math.max(0,s.moveLeft-dt);s.cooldown=Math.max(0,s.cooldown-dt);
+    if(!s.moveLeft)s.move=null;
+    for(const k of TIMERS)if(s[k]>0)s[k]=Math.max(0,s[k]-dt);
+    if(s._change>0){
+      s._change=Math.max(0,s._change-dt);
+      const t=1-s._change/s._duration;
+      s.x=s._origin+(2*s.lane-s._origin)*ease(t);
+      s.lean=Math.sign(2*s.lane-s._origin)*Math.sin(Math.PI*t);
+    } else s.lean=0;
+    s._buffer=Math.max(0,s._buffer-dt);
+    if(s.jump>0){
+      s.jump=Math.max(0,s.jump-dt*(s._drop?7:1));
+      const p=s.jump/JUMP;
+      s.jumpHeight=1.5*4*p*(1-p);
+      if(!s.jump){
+        if(s._drop){s._drop=false;s.input('slide')}
+        else if(s._buffer>0)s.input('jump');
+      }
+    }
+    const pace=basePace(s.level,s.distance,s.length);
+    const goal=Math.min(17,pace*(s.boost?1.20:1))*(s.stumble>0?.70:1);
+    s.speed+=(goal-s.speed)*(1-Math.exp(-8*dt));
+    const stride=s.speed*dt;
+    s.distance=Math.min(s.length,s.distance+stride);
+    s.track.ensure(s.distance);
+    s.theme=s.track.themeAt(s.distance);
+    const prevBoss=s.bossDistance;
+    // P1 and P2 sample the same travelled curve at DIFFERENT arclengths. P2
+    // runs through corners and catches up rather than teleporting behind P1.
+    const surge=Math.min(s._threat,dt*5.8);
+    s._threat-=surge;
+    const rush=s.charge>0?s._rush*dt:0;
+    const recover=s.stumble>0?0:(s.boost>0?.60:0)+(s.final>0?0:.039)*(s.level?1:Math.max(.1,1-s.distance/2500));
+    const relief=Math.min(s._relief,dt*2);
+    s._relief-=relief;
+    const limit=s.final?3.85:(s.level?4.7:4.7-Math.min(.55,s.distance/3500));
+    // A chase can close the gap, but cannot catch a runner on its own.
+    const sprint=s.encounter?.kind==='chase'?Math.max(0,s.gap-2.65)*1.25:0;
+    const catchUp=s.boost?0:sprint+Math.max(0,s.gap-limit)*.64;
+    s.gap=Math.min(8,s.gap+(recover-catchUp)*dt+relief-surge-rush);
+    if(s.gap<=0){
+      if(s.shield>0)s._protect();
+      else {s.gap=0;s.status='caught';s._emit('caught')}
+    }
+    s.bossDistance=s.distance-s.gap;
+    s.bossPace=(s.bossDistance-prevBoss)/dt;
+    const pressure=clamp((3-s.gap)/3,0,1);
+    const target=s.charge>0?2*s._chargeTarget:s.x*(.52+.48*pressure)-(.85+.18*Math.sin(2.25*s.time))*(1-pressure);
+    s.bossX+=(clamp(target,-2,2)-s.bossX)*(1-Math.exp(-dt*(s.final>0?5:3.7)));
+    if(s.status!=='running')return;
+    s._step+=stride;s._stomp+=Math.max(0,s.bossDistance-prevBoss);
+    if(s._step>=2.85){s._step%=2.85;if(hasGround(s)&&s.slide<=0)s._emit('step')}
+    if(s._stomp>=3.7){s._stomp%=3.7;s._emit('stomp',{gap:s.gap})}
+    // Swept longitudinal crossing, not a frame overlap; each row resolves once.
+    for(const r of s.track.rows){
+      if(r.d>s.distance+1e-8)break;
+      if(!r.done){r.done=true;s._cross(r)}
+    }
+    updateEncounters(s);
+    s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
+    if(s.distance>=s.length){
+      s.status='won';s.stars=1+Number(!s.hits&&!s.retried)+Number(s.coins>=s.coinGoal);
+      s.warning=null;s._emit('won',{stars:s.stars});return;
+    }
+    s._look();
+  }
+  _look(){
+    const s=this;
+    let next=null;
+    for(const r of s.track.rows){
+      const ahead=r.d-s.distance;
+      if(ahead>36)break;
+      if(r.done||!WARN.has(r.type))continue;
+      // The longer boss warning is deliberate. Low-speed players should not
+      // be asked for a jump before it is possible to land on the other side.
+      const lead=r.type==='turn'?1.82:r.type==='slam'?1.8:r.type==='charge'?1.62:1.36;
+      if(ahead<=Math.max(11,s.speed*lead)||s._warnId===r.id)next=r;
+      break;
+    }
+    if(!next){s.warning=null;s._warnId=null;return}
+    const r=next;
+    if(s._warnId!==r.id){
+      s._warnId=r.id;
+      if(r.type==='charge')s._chargeTarget=s.lane;
+      s.warning={type:r.type,dir:r.dir||0,lanes:r.lanes??[],committed:false};
+      s._emit('warn',{kind:r.type,dir:r.dir||0,lanes:s.warning.lanes});
+    }
+    if(r.type==="charge"){s.warning.targetLane=s._chargeTarget;s.warning.committed=Math.abs(s.x-2*s._chargeTarget)>1.0;}
+    if(r.hazard)s.warning.hazard=r.hazard;
+    s.warning.distance=Math.max(0,r.d-s.distance);
+    s.warning.seconds=s.warning.distance/s.speed;
+  }
+  _protect(){
+    const s=this;
+    if(s.encounter?.kind==='guard')s.encounter.broken=true;
+    s.shield=0;s.glint=.65;s._threat=0;s._rush=0;s.gap=Math.max(.001,s.gap);s._relief=Math.max(s._relief,3.8-s.gap);
+    s._emit('save');
+  }
+  _hit(kind){
+    const s=this;
+    if(s.shield>0){s._protect();return}
+    s.hits++;s.stumble=.64;s.shake=.33;
+    s._threat+=(kind==='turn'?3.0:2.38)+(s.final>0?.54:0)+(s.level===0?Math.min(.56,s.distance/4500):0);
+    s._emit('hit',{kind});
+  }
+  _clear(kind,near=false){
+    const s=this;
+    s._bonus+=kind==='turn'?120:60;
+    if(!s.armor)s._relief+=s.final>0?.30:.62;
+    s._emit('clear',near?{kind,near:true}:{kind});
+  }
+  _cross(r){
+    const s=this,t=r.type;
+    if(ITEMS.has(t)){
+      if(!occupied(r,s.x,.94)&&!(s.magnet>0&&t==='coin'))return;
+      r.hit=true;
+      if(t==='coin'){s.coins++;if(s.encounter?.kind==='gold')s._bonus+=25}
+      else if(t==='shield')s.shield=8;
+      else if(t==='magnet')s.magnet=8;
+      else if(t==='boost')s.boost=4.5;
+      s._emit(t);return;
+    }
+    if(t==='checkpoint'){
+      if(s.level){
+        s.checkpoint=r.d;
+        s._save={encounters:checkpointEvents(s),distance:r.d,time:s.time,coins:s.coins,hits:s.hits,score:Math.floor(r.d*10)+s.coins*25+s._bonus,bonus:s._bonus};
+        s._emit(t);
+      }
+      return;
+    }
+    if(t==='turn'){
+      s.turnDir=r.dir;s.turn=.40;
+      if(s._commit===r.id){s._clear(t);s._emit(t,{dir:r.dir})}else s._hit(t);
+      s._commit=null;return;
+    }
+    if(t==='slam'){s.slam=.42;s.shake=.26;s._emit('slam')}
+    if(t==='block'||t==='low'||t==='high'||t==='slam'){
+      const overlap=t==='slam'||occupied(r,s.x,1.02);
+      const evaded=!overlap||((t==='low'||t==='slam')&&s.jumpHeight>=.58)||(t==='high'&&s.slide>.028&&s.slide<=SLIDE-.028);
+      // Presentation metadata only, measured at the original crossing tick.
+      // No second collision test, score change, or influence on movement.
+      if(evaded){
+        const near=t==='block'?r.lanes.some(i=>Math.abs(s.x-2*i)<1.43)
+          :t==='high'?s.slide<.15||s.slide>.54:s.jumpHeight<1;
+        s._clear(t,near);
+      }else s._hit(t);
+      return;
+    }
+    if(t==='charge'){
+      s.charge=1.60;
+      const dodged=Math.abs(s.x-2*s._chargeTarget)>1.0;
+      const parried=BOSS_LEVELS.has(s.level)&&!dodged&&s.move==='parry'&&s.moveLeft>0&&hasGround(s);
+      s._rush=dodged||parried?0:s.final>0?1.48:1.08;
+      if(dodged||parried){
+        s._clear(t);
+        if(BOSS_LEVELS.has(s.level)){s.counter=1.05;s.cooldown=0;}
+      }
+      if(parried){
+        s.attackCount++;s.moveLeft=0;s._bonus+=125;
+        s._emit('attackHit',{move:'parry',kind:'bossParry',points:125});
+      }
+      s._emit(t,{dodged,parried});return;
+    }
+    if(t==='armor'){s.armor=5;s._emit(t);return}
+    if(t==='roar'){s.roar=1.35;s.shake=.45;s._emit(t);return}
+    if(t==='final'){s.final=10;s._emit(t)}
+  }
+}
+
+
+
