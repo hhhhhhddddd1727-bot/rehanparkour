@@ -4,6 +4,7 @@
  * Only one required action per row. Pickups are guidance, never prerequisites.
  */
 export const LANES = Object.freeze([-1,0,1]);
+export const RACE_LANES = Object.freeze([-2.5,-1.5,-.5,.5,1.5,2.5]);
 const PITCH=192, R=3.8;
 const SELECT={l:-1,c:0,r:1};
 const ACTION={J:'low',D:'high',S:'slam',A:'armor',C:'charge',O:'roar',F:'final','|':'checkpoint'};
@@ -126,11 +127,11 @@ function chart(score,index){
 const charts=SCORE.map(chart);
 export const LEVELS=Object.freeze(charts.map(c=>c.info));
 const fwd=(x,z,yaw,s,u=0)=>({x:x-Math.sin(yaw)*s+Math.cos(yaw)*u,y:0,z:z-Math.cos(yaw)*s-Math.sin(yaw)*u,yaw});
-function rounded(corner,yaw,dir,delta,u) {
+function rounded(corner,yaw,dir,delta,u,radius=R) {
   // A quarter-circle joins the two perpendicular road sections. All three
   // lanes fit, since R > 2. The flat tiles use frame(), not this curved trace.
-  const a=Math.PI/4*(1+delta/R), newYaw=yaw-dir*a;
-  const p=fwd(corner.x,corner.z,yaw,R*(Math.sin(a)-1),dir*R*(1-Math.cos(a)));
+  const a=Math.PI/4*(1+delta/radius), newYaw=yaw-dir*a;
+  const p=fwd(corner.x,corner.z,yaw,radius*(Math.sin(a)-1),dir*radius*(1-Math.cos(a)));
   return fwd(p.x,p.z,newYaw,0,u);
 }
 function fixed(level,seed) {
@@ -154,7 +155,9 @@ function fixed(level,seed) {
   }
   return {level,seed,rows,frame,sample,length:info.length,coins:info.coins,info,themeAt:()=>level,ensure(){}};
 }
-function endless(seed) {
+function endless(seed,race=false,raceRuleset=1) {
+  const lanes=race?RACE_LANES:LANES;
+  const radius=race?7.25:R;
   // Every 4 straights the course is back on x=0, 384 m farther north.
   // This monotone construction avoids route self-intersection and does not
   // require a turn history. Each 4-straight group independently flips left/right.
@@ -168,18 +171,80 @@ function endless(seed) {
   }
   function sample(d,u=0){
     const i=Math.round(d/PITCH),delta=d-i*PITCH;
-    if(i<1 || Math.abs(delta)>=R) return frame(d,u);
+    if(i<1 || Math.abs(delta)>=radius) return frame(d,u);
     const c=frame(i*PITCH);
-    return rounded(c,c.yaw,dir(i),delta,u);
+    return rounded(c,c.yaw,dir(i),delta,u,radius);
   }
   const themeAt=d=>1+Math.max(0,Math.floor(d/(2*PITCH)))%6;
   const rows=[];
   // Four easy/hardness pools. One instruction at each station; never stack
   // simultaneous duck/jump, no multi-lane blockade, no action inside a turn.
   const pools=['!c !l !r c l r J D J D','l r c J D !r !c S O C','l r c J D J D S A O C','l c r J D S J D C S A O F'].map(s=>s.split(' '));
+  const difficultyAt=d=>Math.min(4,1+Math.floor(Math.max(0,d)/PITCH));
+  const raceGates=[
+    [24,66,87,108,150,171],
+    [24,64,84,104,123,149,171],
+    [23,58,76,95,113,138,156,175],
+    [23,58,75,92,109,139,156,173]
+  ];
+  const racePatterns=[
+    ['low high block low charge block','low block low slam block charge','low low slam high charge block'],
+    ['low block high charge block low block','high low block slam block high charge','block high charge low block slam block'],
+    ['block high block slam high charge block low','low charge high block low block slam block','high block slam block charge low block high'],
+    ['low charge block slam high block low block','block high slam block charge low block high','high block low charge block slam high block']
+  ].map(pool=>pool.map(pattern=>pattern.split(' ')));
+  function genRace(i,start,theme){
+    const band=difficultyAt(start)-1, offsets=raceGates[band], patterns=racePatterns[band];
+    const chart=patterns[Math.floor(rng(seed^Math.imul(i+1,0x9e3779b9))*patterns.length)];
+    // Keep the two optional item stations stable for the multiplayer server.
+    for(const offset of [45,129]){
+      const d=start+offset;
+      rows.push({id:d*10,d,type:'raceGem',lanes:[...lanes],y:1.65});
+    }
+    for(let j=0;j<offsets.length;j++){
+      const d=start+offsets[j],id=d*10,type=chart[j];
+      const key=seed^Math.imul(i*8+j+1,0x8da6b343);
+      const first=Math.floor(6*rng(key)), safe=first%3;
+      // Narrow late gates to two opposite open lanes. Even a player on
+      // either edge can reach an opening in at most two swaps.
+      const hits=band>=2 ? lanes.filter((_,k)=>k%3!==safe)
+        : Array.from({length:2+Number(band===1)},(_,k)=>lanes[(first+k)%6]);
+      const hitLanes=type==='block'?hits:lanes;
+      const guide=lanes.find(l=>!hitLanes.includes(l));
+      rows.push({id,d,type,lanes:[...hitLanes],rare:type==='block'&&rng(key^0x56718041)<.12,
+        guide,hazard:type==='block'?'idol':undefined,race:true,theme});
+    }
+  }
+  function genClassicRace(i,start,theme){
+    // One action per station. At the race speed cap, 21 metres still
+    // lets even a full jump settle before another action is required.
+    const offsets=[24,45,66,87,108,129,150,171];
+    const patterns=[
+      ['low','high','block','low','charge','block'],
+      ['high','block','low','slam','block','charge'],
+      ['block','low','slam','high','charge','block'],
+      ['slam','high','block','charge','low','block']
+    ];
+    const chart=patterns[Math.floor(rng(seed^Math.imul(i+1,0x9e3779b9))*patterns.length)];
+    let index=0;
+    for(let j=0;j<offsets.length;j++){
+      const d=start+offsets[j],id=d*10;
+      if(j===1||j===5){rows.push({id,d,type:'raceGem',lanes:[...lanes],y:1.65});continue;}
+      const type=i===0&&j===0?'low':chart[index];
+      index++;
+      const key=seed^Math.imul(i*8+j+1,0x8da6b343);
+      const first=Math.floor(6*rng(key));
+      const blocked=2+Number(i>=2&&rng(key^0x6af3c49e)<.5);
+      const hitLanes=type==='block'?Array.from({length:blocked},(_,k)=>lanes[(first+k)%6]):lanes;
+      const guide=lanes.find(l=>!hitLanes.includes(l));
+      rows.push({id,d,type,lanes:[...hitLanes],rare:type==='block'&&rng(key^0x56718041)<.12,
+        guide,hazard:type==='block'?'idol':undefined,race:true,theme});
+    }
+  }
   function gen(i){
     const start=i*PITCH, theme=themeAt(start);
-    if(i>0)rows.push({id:start*10,d:start,type:'turn',dir:dir(i),lanes:[...LANES]});
+    if(i>0)rows.push({id:start*10,d:start,type:'turn',dir:dir(i),lanes:[...lanes]});
+    if(race){(raceRuleset===2?genRace:genClassicRace)(i,start,theme);return;}
     const pool=pools[Math.min(3,Math.floor(i/3))];
     let lane=0;
     const offsets=(i<2?[40,72,104,136] : [40,64,96,128,152]);
@@ -215,9 +280,9 @@ function endless(seed) {
     lo=a;prev=d;
   }
   ensure(0);
-  return {seed,level:0,rows,length:Infinity,coins:Infinity,frame,sample,themeAt,ensure};
+  return {seed,level:0,rows,length:Infinity,coins:Infinity,frame,sample,themeAt,ensure,...(race?{race:true,lanes,roadWidth:12.6,...(raceRuleset===2?{difficultyAt}:null)}:null)};
 }
-export function createTrack(level=1,seed=1){
+export function createTrack(level=1,seed=1,{race=false,raceRuleset=1}={}){
   if(!Number.isInteger(level)||level<0||level>LEVELS.length)throw RangeError('Level must be 0…6');
-  return level===0?endless(seed>>>0):fixed(level,seed>>>0);
+  return level===0?endless(seed>>>0,race===true,raceRuleset):fixed(level,seed>>>0);
 }

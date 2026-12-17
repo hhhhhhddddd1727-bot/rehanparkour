@@ -308,7 +308,7 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
   const group=new T.Group();scene.add(group);group.name='Jayden | district';
   const low=quality==='low',high=quality==='high',ahead=low?80:high?120:96;
   const assets=new Map(),stat=[],dyn=[],floors=new Map();
-  const infinite=track.level===0,temple=infinite||track.level===1;
+  const infinite=track.level===0,temple=infinite||track.level===1,race=track.race===true,width=track.roadWidth||8;
   let epoch=0,disposed=false;
   const paletteWindow=d=>new Set([track.themeAt(d-72),track.themeAt(d+ahead+104)]);
   let rowTrack=null,rowCache=new WeakMap(),finishRow=null;
@@ -321,7 +321,7 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
   const prime=paletteWindow(distance);
   const ready=Promise.all([relics.ready,...Array.from(prime,t=>routes.get(t)?.ready??true)]).then(xx=>xx.every(Boolean));
   const carved=relics.stone.clone();carved.vertexColors=true;
-  const gorge=temple||track.level===2||track.level===5
+  const gorge=!race&&(temple||track.level===2||track.level===5)
     ?makeGorge({Batch,rand,stat,place,make,relics,low,high,group,drop}):null;
   const m=new T.Matrix4(),pos=new T.Vector3(),rot=new T.Quaternion(),sz=new T.Vector3();
   function make(geo,mat,layer,size=48){
@@ -353,15 +353,15 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     const entry=assets.get(key);entry.last=epoch;
     return entry;
   }
-  function place(arr,p,dy=0,yaw=0,rz=0,size=1,rx=0){
-    pos.set(p.x,(p.y||0)+dy,p.z);rot.setFromEuler(E.set(rx,p.yaw+yaw,rz,'YXZ'));sz.set(size,size,size/Math.cos(rx));
+  function place(arr,p,dy=0,yaw=0,rz=0,size=1,rx=0,stretch=1){
+    pos.set(p.x,(p.y||0)+dy,p.z);rot.setFromEuler(E.set(rx,p.yaw+yaw,rz,'YXZ'));sz.set(size*stretch,size,size/Math.cos(rx));
     m.compose(pos,rot,sz);
     for(const a of arr)a.setMatrixAt(a.count++,m);
   }
   function floor(theme){
     if(!floors.has(theme)){
       const mat=theme===1?relics.paving:theme<=6?routes.get(theme).material:makeExpansionFloor(T,theme,atmos[theme]);
-      const g=new T.PlaneGeometry(8,8).rotateX(-PI*.5);
+      const g=new T.PlaneGeometry(width,8).rotateX(-PI*.5);
       const a=make(g,mat,stat);a.receiveShadow=high;
       floors.set(theme,[a]);
     }
@@ -415,6 +415,34 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       }
     }
   }
+  function raceEdges(theme,variant,near){
+    const [b,e,g]=theme===1?tile(1,-1,!low):tile(theme,variant,!low);
+    if(!near){
+      for(const side of [-1,1]){
+        const border=side*3.96;
+        b.box(border,.11,0,.12,.31,8,atmos[theme][4]);
+        if(theme===1){
+          b.box(side*4.28,.18,0,.44,.78,8,0x625c48);
+          b.box(side*4.33,.61,variant%2?2.4:-2.4,.83,1.3,1.10,0x7b7051);
+          b.box(side*4.32,1.31,variant%2?2.4:-2.4,.91,.19,1.20,0x9a8961);
+          if(variant%3===0){
+            b.piece('rock',side*5.7,-.48,1.35,2.2,3,4.8,0x4d5552);
+            g.piece('rock',side*6.25,.74,-.3,2.55,2.7,3.1,0x506747);
+          }
+        }
+      }
+      for(const x of [-4,-2,0,2,4])e.box(x*8/width,.012,.17,.052,.013,1.82,theme===4?0x627c7d:0x9b855c);
+    }
+    return [b,e,g];
+  }
+  function raceCorner(theme,dir){
+    const b=new Batch(),e=new Batch(),g=new Batch();
+    b.box(0,-.38,0,width+1.9,.6,width+1.9,atmos[theme][5]);
+    // Keep the landing cap 4 cm below the horizontal road. The old 4.5 mm
+    // gap was smaller than a 24-bit depth-buffer step on distant turns.
+    b.box(dir*.22,-.0525,.22,width+1.2,.025,width+1.2,atmos[theme][4]);
+    return [b,e,g];
+  }
   function staticScene(s){
     epoch++;
     if(infinite)for(const theme of paletteWindow(s.distance))routes.get(theme);
@@ -430,12 +458,17 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       const v=near?-1:(d/8)&(theme===6?31:15);
       const theta=Math.atan((roadHeight(track,d+4)-roadHeight(track,d-4))/8);
       p.y=roadHeight(track,d);
-      place(floor(theme),p,0,0,0,1,theta);
+      // Right-angle race landings overlap two perpendicular sets of tiles.
+      // Separate their drawing planes at the crossing to avoid Z fighting.
+      const seamOffset=race&&Math.abs(Math.sin(p.yaw))>.5?.018:0;
+      place(floor(theme),p,seamOffset,0,0,1,theta);
+      if(race){place(batch('tile-race-'+theme+'-'+v,stat,()=>raceEdges(theme,v,near)).a,p,0,0,0,1,theta,width/8);continue;}
       if(theme===1){gorge.active(d,p,theta,near,0,epoch);continue;}
       place(batch('tile'+theme+'-'+v,stat,()=>tile(theme,v,!low)).a,p);
     }
     for(const corner of turns){
       const p=s.track.frame(corner.d), theme=s.track.themeAt(corner.d);
+      if(race){place(batch('court-race-'+theme+'-'+corner.dir,stat,()=>raceCorner(theme,corner.dir)).a,p);continue;}
       if(theme===1){gorge.active(corner.d,p,0,true,corner.dir,epoch);continue;}
       place(batch('court'+theme+'-'+corner.dir,stat,()=>court(theme,corner.dir,!low)).a,p);
     }
@@ -494,15 +527,20 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
         const pickup=pickupKinds.has(type),theme=pickup?1:track.themeAt(r.d);
         const model=r.hazard||type;
         const mesh=batch('row'+model+theme+(r.rare?'*':''),dyn,()=>object(model,theme,r.rare));
+        // A full-width collision row must look like one continuous obstacle.
+        // Duplicating the solo gate put its decorative posts in the inner lanes
+        // and made one jump hazard read as two independent swinging logs.
+        const wide=race&&hazardKinds.has(type)&&type!=='block'&&!r.hazard&&r.lanes?.length===track.lanes.length;
         const lanes=pickup||type==='block'||r.hazard?r.lanes:[0],baseY=roadHeight(track,r.d);
+        const stretch=wide?width/6.35:1;
         const placements=lanes.map(lane=>{
           const anchor=track.frame(r.d,lane*2);anchor.y=baseY;
           return {lane,anchor};
         });
-        data={type,pickup,theme,model,mesh,placements};rowCache.set(r,data);
+        data={type,pickup,theme,model,mesh,placements,stretch,wide};rowCache.set(r,data);
       }
       type=data.type;
-      const {pickup,theme,model,placements}=data;
+      const {pickup,theme,model,placements,stretch,wide}=data;
       if(data.mesh.retired)data.mesh=batch('row'+model+theme+(r.rare?'*':''),dyn,()=>object(model,theme,r.rare));
       data.mesh.last=epoch;const mesh=data.mesh.a;
       for(const {lane,anchor:at} of placements){
@@ -554,8 +592,10 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
           if(type==='slam'){
             y=.059*Math.sin(22*clock);size=1+Math.sin(clock*7)*.032;
           }else if(type==='low'&&theme===1){
-            roll=ease(clamp((dist-12)/13))*1.12;
-            y=3.06*Math.sin(roll)-.29*(1-Math.cos(roll));
+            // The six-lane crossbar lowers evenly to show every lane is
+            // blocked; only the narrow solo column topples sideways.
+            if(wide)y=.90*ease(clamp((dist-12)/13));
+            else{roll=ease(clamp((dist-12)/13))*1.12;y=3.06*Math.sin(roll)-.29*(1-Math.cos(roll));}
           }else if(type==='high'&&(theme===4||theme===6)){
             y=ease(clamp((dist-8)/12))*(.94+.4*Math.sin(3.1*clock+r.id));
           }else if(theme===4&&(type==='block'||type==='low')){
@@ -566,15 +606,17 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
           if(type==='high'&&dist<0){if(dist<=-1)continue;y-=ease(clamp(-dist/.95))*6.4;}else if(dist<-.17)y-=ease(clamp((-dist-.17)/1.5))*5.8;
           if(dist<-2.7)continue;
         }
-        place(mesh,anchor,y,rotation,roll,size);
+        place(mesh,anchor,y,rotation,roll,size,0,stretch);
       }
     }
-    for(const gem of s.encounter?.gems??[]){
+    const raceGems=[];
+    if(race)for(let i=firstRow(track.rows,x=>x<d-4);i<track.rows.length&&track.rows[i].d<d+ahead;i++)if(track.rows[i].type==='raceGem')raceGems.push(track.rows[i]);
+    for(const gem of race?raceGems:(s.encounter?.gems??[])){
       if(gem.done)continue;
       const mesh=batch('skyGem',dyn,()=>object('gem',1));
       for(const lane of gem.lanes){
         const p=track.sample(gem.d,2*lane);p.y=roadHeight(track,gem.d);
-        place(mesh.a,p,2.14+(motion ? .08*Math.sin(clock*4):0),motion ? .45*Math.sin(clock*3):0,motion?clock*.9:0);
+        place(mesh.a,p,(race?1.65:2.14)+(motion ? .08*Math.sin(clock*4):0),motion ? .45*Math.sin(clock*3):0,motion?clock*.9:0);
       }
     }
     const rows=track.rows,trail=Math.max(12,speed*.18);

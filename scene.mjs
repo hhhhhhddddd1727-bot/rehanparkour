@@ -1,9 +1,11 @@
 // View-only adapter. All collisions, warnings and pursuit distance live in sim.
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {createEnvironment} from './environment.mjs';
+import {clone as cloneRig} from 'three/addons/utils/SkeletonUtils.js';
+import {createEnvironment} from './environment.mjs?v=22';
 import {roadHeight} from './grade.mjs';
 import {skinById} from './skins.mjs';
+import {createVictoryCG} from './victory-cg.mjs?v=22';
 
 const PI=Math.PI, sin=Math.sin, cos=Math.cos;
 const sat=t=>Math.max(0,Math.min(1,t));
@@ -211,15 +213,17 @@ function jacket(model){
     if(!o.isSkinnedMesh)return;
     // The base atlas is shared by skin, hair and cloth. A brown pixel does not
     // mean it is jacket fabric: protect hand and head skin in every pose.
-    const joints=o.geometry.getAttribute('skinIndex'), weights=o.geometry.getAttribute('skinWeight');
-    const protect=o.skeleton.bones.map(b=>/^(Hand[._ -]?[LR]|Head|Neck)$/i.test(b.name));
-    const guard=new Uint8Array(joints.count);
-    for(let i=0;i<guard.length;i++){
-      const w=(protect[joints.getX(i)]?weights.getX(i):0)+(protect[joints.getY(i)]?weights.getY(i):0)+
-              (protect[joints.getZ(i)]?weights.getZ(i):0)+(protect[joints.getW(i)]?weights.getW(i):0);
-      guard[i]=Math.min(255,Math.round(w*255));
+    if(!o.geometry.hasAttribute('noJacketDye')){
+      const joints=o.geometry.getAttribute('skinIndex'),weights=o.geometry.getAttribute('skinWeight');
+      const protect=o.skeleton.bones.map(b=>/^(Hand[._ -]?[LR]|Head|Neck)$/i.test(b.name));
+      const guard=new Uint8Array(joints.count);
+      for(let i=0;i<guard.length;i++){
+        const w=(protect[joints.getX(i)]?weights.getX(i):0)+(protect[joints.getY(i)]?weights.getY(i):0)+
+                (protect[joints.getZ(i)]?weights.getZ(i):0)+(protect[joints.getW(i)]?weights.getW(i):0);
+        guard[i]=Math.min(255,Math.round(w*255));
+      }
+      o.geometry.setAttribute('noJacketDye',new THREE.BufferAttribute(guard,1,true));
     }
-    o.geometry.setAttribute('noJacketDye',new THREE.BufferAttribute(guard,1,true));
     o.material.onBeforeCompile=shader=>{
       shader.uniforms.jacketColor=dye;shader.uniforms.jacketOn=enabled;
       shader.vertexShader='varying vec3 restPoint; varying float vNoJacketDye; attribute float noJacketDye;\n'+shader.vertexShader.replace(
@@ -376,7 +380,7 @@ export async function createView(canvas,quality='high'){
   const fill=new THREE.PointLight(0xffede2,6.2,10,1.8);world.add(fill);
   const trail=new Trail(world);
   let env=null,envSlot=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
-  let prepareEpoch=0;
+  let prepareEpoch=0,victoryCG=null;
   let heading=0,focusX=0,life=true,open=false,tension=0,roll=0,ripple=0;
   let frozenState=null,lastDpr=0;
   const cameraPos=vec(),focus=vec(),a=vec(),b=vec(),origin=vec();
@@ -487,7 +491,7 @@ export async function createView(canvas,quality='high'){
   }
   async function loadRunner(model){
     try{
-      const asset=await load.loadAsync(new URL('./assets/characters/'+model+'.glb?v=rig2',import.meta.url).href);
+      const asset=await load.loadAsync(new URL('./assets/characters/'+model+'.glb?v='+(model==='rehan2'?'armreview25':model==='rehan3'?'sleeves1':'rig2'),import.meta.url).href);
       if(!life||envSlot&&!envSlot.menu&&outfit.model!==model){release(asset.scene,true);return false}
       const runner=new Cast(model,asset,world);
       runner.root.removeFromParent();
@@ -499,7 +503,325 @@ export async function createView(canvas,quality='high'){
       return false;
     }finally{pending.delete(model)}
   }
+  // One shared renderer and one shadowless scene show every opponent, even
+  // after they have run around a bend or out of the local camera's frustum.
+  let rivalWorld,rivalCam,windowNode=null,rivalRect=null,rivalRectAt=0,raceBossVisible=false;
+  const raceCameraLocal=vec();
+  const roadRivals=[], ownRivalFrame={};
+  const rearCam=new THREE.PerspectiveCamera(65,1,.12,24);
+  const introCam=new THREE.PerspectiveCamera(43,1,.10,265),introCasts=[],introArm=new WeakMap();
+  const cgFocus=vec(),cgBackdrop=new THREE.PerspectiveCamera(36,1,.07,265);
+  const lineGeo=new THREE.PlaneGeometry(1,1).rotateX(-PI/2);
+  const lineMat=new THREE.MeshBasicMaterial({color:0xf4d89d,transparent:true,opacity:.83,polygonOffset:true,polygonOffsetFactor:-3});
+  const startLine=new THREE.Mesh(lineGeo,lineMat);
+  function cgCamera(camera,anchor,eye,look){
+    camera.aspect=aspect;camera.updateProjectionMatrix();
+    place(camera.position,anchor,...eye);
+    camera.lookAt(place(cgFocus,anchor,...look));
+  }
+  function wave(cast,lift,t){
+    let bones=introArm.get(cast);
+    if(!bones){
+      bones=['Arm.L','Forearm.L'].map(name=>({bone:cast.model.getObjectByName(name)||cast.model.getObjectByName(name.replace('.','')),q:new THREE.Quaternion()}));
+      introArm.set(cast,bones);
+    }
+    for(const part of bones)if(part.bone)part.q.copy(part.bone.quaternion);
+    bones[0].bone?.rotateZ(-lift*(.69+.08*sin(t*7.5)));
+    bones[1].bone?.rotateZ(-lift*(.40+.17*sin(t*7.5+.8)));
+    return bones;
+  }
+  const rearTarget=vec(),rearViewport=new THREE.Vector4(),rearScissor=new THREE.Vector4(),rearRestore=[];
+  let rivalLabels=null,selfRivalLabel={};
+  function projectRival(frame,position){
+    const p=raceCameraLocal.copy(position);p.y+=.91;p.applyMatrix4(cam.matrixWorldInverse);
+    const depth=-p.z,m=cam.projectionMatrix.elements;
+    frame.depth=depth;
+    frame.x=p.x*m[0]/Math.max(.01,depth);
+    frame.y=p.y*m[5]/Math.max(.01,depth);
+    frame.width=.62*m[0]/Math.max(.01,depth);
+    frame.height=1.08*m[5]/Math.max(.01,depth);
+    frame.labelY=(p.y+1.09)*m[5]/Math.max(.01,depth);
+  }
+  function overlappingRivals(a,b){
+    // Never group two runners apart in depth, even at an aligned turn.
+    return Math.abs(a.depth-b.depth)<1.75&&
+      Math.abs(a.x-b.x)<Math.min(a.width,b.width)*1.12&&
+      Math.abs(a.y-b.y)<Math.min(a.height,b.height)*.59;
+  }
+  function updateRivalLabel(entry,frame,count){
+    if(!rivalLabels?.isConnected)return;
+    if(!entry.label){
+      entry.label=document.createElement('span');
+      rivalLabels.append(entry.label);
+    }
+    const label=entry.label;
+    const value='+'+count;
+    if(label.textContent!==value)label.textContent=value;
+    const px=Math.round(Math.max(23,Math.min(w-23,(frame.x+1)*w/2)));
+    const py=Math.round(Math.max(34,Math.min(h-28,(1-frame.labelY)*h/2)));
+    label.style.transform='translate3d('+px+'px,'+py+'px,0) translate(-50%,-50%)';
+    label.hidden=false;
+  }
+  const rivals=new Map(), viewport= new THREE.Vector4();
+  function detachRival(entry){
+    if(!entry.cast)return;
+    if(entry.owned)entry.cast.dispose(true);
+    else{
+      entry.cast.reset();entry.cast.mixer.uncacheRoot(entry.cast.model);
+      entry.cast.model.traverse(o=>{
+        if(o.isMesh)for(const material of [].concat(o.material))material.dispose();
+        if(o.skeleton)o.skeleton.dispose();
+      });
+      entry.cast.root.removeFromParent();
+    }
+  }
+  function fallbackRival(entry){
+    const source=runners.get('rehan');if(!source)return;
+    const rig=cloneRig(source.model);
+    rig.traverse(o=>{if(o.isMesh)o.material=Array.isArray(o.material)?o.material.map(m=>m.clone()):o.material.clone()});
+    entry.cast=new Cast('rehan',{scene:rig,animations:Object.values(source.actions).map(a=>a.getClip())},rivalWorld);
+    entry.cast.applySkin?.(entry.skin.model?{tint:entry.skin.swatch}:entry.skin);
+    entry.cast.model.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false}});
+  }
+  function makeRival(player){
+    const skin=skinById(player.skin)||skinById('classic');
+    const shadow=trail.shadows[0].clone();
+    shadow.material=trail.shadows[0].material.clone();shadow.material.opacity=.31;
+    shadow.visible=false;world.add(shadow);
+    const entry={skin,shadow,cast:null,owned:false,name:player.name,frame:{}};rivals.set(player.id,entry);
+    fallbackRival(entry);
+    if(skin.model){
+      const model=skin.model, version=model==='rehan2'?'armreview25':model==='rehan3'?'sleeves1':'rig2';
+      load.loadAsync(new URL('./assets/characters/'+model+'.glb?v='+version,import.meta.url).href).then(asset=>{
+        if(!life||rivals.get(player.id)!==entry){release(asset.scene,true);return}
+        const cast=new Cast(model,asset,rivalWorld);
+        cast.model.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false}});
+        detachRival(entry);entry.cast=cast;entry.owned=true;
+      }).catch(()=>{});
+    }
+    return entry;
+  }
+  function removeRival(entry){
+    detachRival(entry);entry.shadow.removeFromParent();entry.shadow.material.dispose();entry.label?.remove();
+  }
+  function ensureRivals(players){
+    if(!rivalWorld){
+      rivalWorld=new THREE.Scene();rivalWorld.background=new THREE.Color(0x183035);
+      rivalLabels=document.createElement('div');rivalLabels.className='race-road-labels';
+      rivalLabels.setAttribute('aria-hidden','true');canvas.after(rivalLabels);
+      rivalCam=new THREE.OrthographicCamera(-1,1,1,-1,.1,25);
+      rivalCam.position.set(0,1.21,6.2);rivalCam.lookAt(0,1.21,0);
+      const key=new THREE.DirectionalLight(0xffe1be,2.65);key.position.set(3,5,4);
+      rivalWorld.add(new THREE.HemisphereLight(0xe3f9ff,0x314143,2.2),key);
+    }
+    const ids=new Set(players.map(p=>p.id));
+    for(const [id,entry] of rivals)if(!ids.has(id)){removeRival(entry);rivals.delete(id)}
+    for(const p of players)if(!rivals.has(p.id))makeRival(p);
+  }
+  function poseRival(entry,p,state,dt,outcome,now,edge){
+    const raw=Math.max(0,Number(p.distance)||0), stamp=p.sampleAt??p.sampledAt;
+    const timed=Number.isFinite(stamp);
+    const key=(timed?stamp:'')+'/'+raw+'/'+p.x+'/'+p.y+'/'+p.move+'/'+p.status;
+    if(key!==entry.sampleKey){
+      const prevAt=entry.sampleAt??now,at=timed?Math.min(now,stamp):now;
+      const span=(at-prevAt)/1000;
+      if(span>.12&&span<2.8&&raw>=entry.raw)entry.pace=mix(entry.pace??state.speed,Math.min(24,(raw-entry.raw)/span),.56);
+      entry.sampleAt=at;entry.raw=raw;entry.sampleKey=key;
+    }
+    const age=Math.max(0,(now-(entry.sampleAt??now))/1000);
+    const captured=p.status==='dnf'||p.move==='capture';
+    const live=!outcome&&!captured;
+    const guess=raw+(live&&raw>0?Math.min(.74,age+(timed?0:.24))*Math.min(24,entry.pace??state.speed):0);
+    entry.visual=Number.isFinite(entry.visual)?mix(entry.visual,guess,fade(dt,11)):raw;
+    const fromLane=2*(Math.min(5,p.lane??2)-2.5);
+    const rawX=Number.isFinite(p.x)&&raw>0?p.x:fromLane;
+    const targetX=Math.max(-edge,Math.min(edge,rawX));
+    entry.visualX=Number.isFinite(entry.visualX)?mix(entry.visualX,targetX,fade(dt,13)):targetX;
+    // Lagging updates must not pin a runner mid-air. On a caught sample the
+    // stored simulation's y may also be left positive during the respawn hold.
+    const falling=live&&p.move==='jump'?1-smooth((age-.21)/.56):0;
+    const targetY=falling*Math.max(0,Math.min(1.65,Number(p.y)||0));
+    entry.visualY=Number.isFinite(entry.visualY)?mix(entry.visualY,targetY,fade(dt,16)):targetY;
+    entry.move=captured?'capture':outcome||age>1.6||raw===0?'idle':
+      p.move==='slide'&&age<.69?'slide':p.move==='jump'&&falling>.035?'jump':'run';
+    entry.age=age;
+    const anim={capture:'Fall',jump:'Jump',slide:'Slide',run:'Run',idle:'Idle'}[entry.move];
+    entry.cast.pose(anim,Math.min(dt,.075),entry.move==='capture'?.7:0);
+  }
   const view={
+    get rivalCount(){return [...rivals.values()].filter(e=>e.cast).length},
+    rivalDebug(){return [...rivals].map(([id,e])=>({id,name:e.name,model:e.cast?.name,distance:e.visual,x:e.visualX,y:e.visualY,move:e.move,age:e.age,worldVisible:!!e.worldVisible}))},
+    clearRivals(){
+      for(const entry of rivals.values())removeRival(entry);
+      rivals.clear();rivalWorld=null;rivalCam=null;windowNode=null;rivalRect=null;
+      rivalLabels?.remove();rivalLabels=null;selfRivalLabel={};roadRivals.length=0;
+    },
+    placeRivals(players,state,dt,outcome,now=Date.now()){
+      if(!state.track.race||!players.length)return;
+      ensureRivals(players);
+      const edge=state.track.roadWidth ? Math.min(5,state.track.roadWidth*.5-.60) : 5;
+      for(const p of players){
+        const entry=rivals.get(p.id),cast=entry?.cast;if(!cast)continue;
+        poseRival(entry,p,state,dt,outcome,now,edge);
+        const at=onGrade(state.track,entry.visual,entry.visualX);
+        cast.root.position.set(at.x,at.y+entry.visualY,at.z);
+        cast.root.rotation.set(0,at.yaw,0);cast.root.scale.setScalar(1);
+        const delta=entry.visual-state.distance;
+        cast.root.visible=delta>-11&&delta<42;world.add(cast.root);
+        entry.shadow.position.set(at.x,at.y+.042,at.z);
+        entry.shadow.scale.set(1.06+.22*entry.visualY,1.23+.22*entry.visualY,1);
+        entry.shadow.material.opacity=.32-.14*entry.visualY;
+        alignShadow(entry.shadow,state.track,entry.visual,at.yaw);
+        entry.shadow.visible=cast.root.visible;
+      }
+    },
+    prepareRaceCast(players){if(players.length)ensureRivals(players)},
+    renderVictory(winner,dt,t,state){
+      const crew=winner.crew??[winner],casts=[];
+      if(!rivalWorld&&crew.some(p=>!p.local))ensureRivals(crew.filter(p=>!p.local));
+      for(const p of crew){
+        const cast=p.local?actors.rehan:(rivals.get(p.id)??makeRival(p)).cast;
+        if(cast)casts.push(cast);
+      }
+      if(!casts.length)return false;
+      if(rivalLabels)rivalLabels.hidden=true;
+      const course=state?.track;
+      const anchor=course&&onGrade(course,6,0);
+      const backdrop=anchor&&env&&ready?(camera)=>{
+        // Return both clients to the same stretch of the actual race course.
+        // The celebration scene borrows its projection, not the race simulation.
+        const reference={track:course,distance:6,x:0,mode:'race'};
+        env.update(reference,0,false);
+        relight(env.lighting,course,reference,anchor.y,time);
+        cgBackdrop.copy(camera,false);cgBackdrop.far=265;cgBackdrop.updateProjectionMatrix();
+        place(cgBackdrop.position,anchor,camera.position.x,camera.position.y,camera.position.z);
+        cgBackdrop.rotateOnWorldAxis(THREE.Object3D.DEFAULT_UP,anchor.yaw);
+        const hidden=[...Object.values(actors).map(c=>c.root),...rivals.values()].map(c=>c.root||c.cast?.root).filter(Boolean);
+        const prior=hidden.map(o=>o.visible);
+        try{hidden.forEach(o=>o.visible=false);renderer.render(world,cgBackdrop)}
+        finally{hidden.forEach((o,i)=>o.visible=prior[i])}
+      }:null;
+      return (victoryCG??=createVictoryCG()).render(renderer,casts,{width:w,height:h,time:t,motion,backdrop});
+    },
+    renderRaceIntro(players,dt,left,state){
+      if(!w||!h||!life||!state?.track||!env||!ready)return;
+      const own=actors.rehan;if(!own)return;
+      ensureRivals(players);
+      if(rivalLabels)rivalLabels.hidden=true;
+      introCasts.length=0;introCasts.push(own);
+      for(const p of players){const cast=rivals.get(p.id)?.cast;if(cast)introCasts.push(cast);}
+      const course=state.track,anchor=onGrade(course,6,0),n=introCasts.length;
+      const t=Math.max(0,8-left),split=aspect<1.08&&n>3;
+      const columns=split?3:n,spacing=1.42,visibleWidth=columns*spacing+.45;
+      const dist=Math.max(4.7,visibleWidth/(2*Math.tan(PI*43/360)*aspect));
+      const sweep=motion?.30*sin(t*.85):0;
+      cgCamera(introCam,anchor,[sweep,1.74+(split?.48:0),dist],[0,1.0+(split?.21:0),split?-1:0]);
+      env.update(state,0,false);
+      relight(env.lighting,course,state,anchor.y,time);
+      const line=onGrade(course,5.1,0);
+      startLine.position.set(line.x,line.y+.030,line.z);
+      startLine.rotation.set(0,line.yaw,0);
+      startLine.scale.set(Math.min(9.65,(course.roadWidth||8)-.40),1,.15);
+      world.add(startLine);
+      const boss=actors.jayden?.root, bossVisible=boss?.visible,restore=[], roots=[];
+      const lineupSprites=[trail.shadows[0],...[...rivals.values()].flatMap(e=>e.shadow?[e.shadow]:[])];
+      const shadowRestore=lineupSprites.map(o=>({o,v:o.visible,p:o.position.clone(),q:o.quaternion.clone(),s:o.scale.clone(),a:o.material.opacity}));
+      try{
+        if(boss)boss.visible=false;
+        lineupSprites.forEach(o=>o.visible=false);
+        for(let i=0;i<n;i++){
+          const cast=introCasts[i],root=cast.root,phase=t-i*.19;
+          const row=split?Math.floor(i/3):0,index=split?i%3:i,rowSize=Math.min(columns,n-row*columns);
+          const jump=sat((phase-2.02)/.60),hop=motion&&jump>0&&jump<1;
+          const x=(index-(rowSize-1)*.5)*spacing+(row?.30:0);
+          const pad=onGrade(course,6+row*2.1,x);
+          roots.push({root,parent:root.parent,p:root.position.clone(),q:root.quaternion.clone(),s:root.scale.clone(),visible:root.visible});
+          cast.pose(hop?'Jump':'Idle',dt,hop?.60:0);
+          if(motion)restore.push(...wave(cast,smooth((phase-.16)/.30)*(1-smooth((phase-1.38)/.35)),phase));
+          world.add(root);root.visible=true;
+          root.position.set(pad.x,pad.y+.013+(hop?.44*sin(PI*jump):0),pad.z);
+          root.rotation.set(0,pad.yaw+PI+(index-(rowSize-1)*.5)*.045,0);root.scale.setScalar(1);
+          const shadow=cast===own?trail.shadows[0]:[...rivals.values()].find(r=>r.cast===cast)?.shadow;
+          if(shadow){
+            shadow.position.set(pad.x,pad.y+.024,pad.z);
+            alignShadow(shadow,course,6+row*2.1,pad.yaw);
+            shadow.scale.set(1.0,1.08,1);shadow.material.opacity=hop?.28:.43;shadow.visible=true;
+          }
+        }
+        renderer.render(world,introCam);
+      } finally {
+        for(const part of restore)if(part.bone)part.bone.quaternion.copy(part.q);
+        for(const {root,parent,p,q,s,visible} of roots){
+          if(parent)parent.add(root);else root.removeFromParent();
+          root.position.copy(p);root.quaternion.copy(q);root.scale.copy(s);root.visible=visible;
+        }
+        if(boss)boss.visible=bossVisible;
+        for(const {o,v,p,q,s,a} of shadowRestore){o.visible=v;o.position.copy(p);o.quaternion.copy(q);o.scale.copy(s);o.material.opacity=a}
+        startLine.removeFromParent();
+      }
+    },
+    renderRear(state,node){
+      if(!state.track.race||!ready||!node?.isConnected||!w||!h)return;
+      const {left,right,top,bottom}=node.getBoundingClientRect();
+      const x=Math.max(0,Math.floor(left)),y=Math.max(0,Math.floor(h-bottom));
+      const rw=Math.min(w,Math.ceil(right))-x,rh=Math.min(h,Math.ceil(h-top))-y;
+      if(rw<12||rh<12)return;
+      const d=state.distance,at=onGrade(state.track,d,0);
+      const prev=onGrade(state.track,Math.max(-2,d-13),0);
+      // Keep a little backward heading even during the first frames or when a
+      // route bends. Use an honest world view, not the forward visibility mask.
+      place(rearCam.position,at,0,2.67,-.30);
+      if(d<3)place(rearTarget,at,0,.95,12);
+      else rearTarget.set(prev.x,prev.y+1.02,prev.z);
+      rearCam.lookAt(rearTarget);rearCam.aspect=rw/rh;rearCam.updateProjectionMatrix();
+      rearRestore.length=0;
+      function show(object,visible){
+        if(object&&object.visible!==visible){rearRestore.push(object,object.visible);object.visible=visible}
+      }
+      show(actors.rehan?.root,false);show(trail.shadows[0],false);
+      for(const entry of rivals.values()){
+        const root=entry.cast?.root;
+        if(!root||root.parent!==world)continue;
+        const gap=d-entry.visual,visible=gap>-.8&&gap<22;
+        show(root,visible);show(entry.shadow,visible);
+      }
+      const shadow=renderer.shadowMap.autoUpdate,scissor=renderer.getScissorTest();
+      renderer.getViewport(rearViewport);renderer.getScissor(rearScissor);
+      try{
+        renderer.shadowMap.autoUpdate=false;
+        renderer.setViewport(x,y,rw,rh);renderer.setScissor(x,y,rw,rh);renderer.setScissorTest(true);
+        renderer.render(world,rearCam);
+      } finally {
+        renderer.shadowMap.autoUpdate=shadow;renderer.setViewport(rearViewport);
+        renderer.setScissor(rearScissor);renderer.setScissorTest(scissor);
+        for(let i=0;i<rearRestore.length;i+=2)rearRestore[i].visible=rearRestore[i+1];
+        rearRestore.length=0;
+      }
+    },
+    renderRivals(players,node){
+      if(!players.length||!node?.isConnected||!w||!h||!rivalWorld)return;
+      const stamp=performance.now();
+      if(node!==windowNode||!rivalRect||stamp-rivalRectAt>100){
+        windowNode=node;rivalRect=node.getBoundingClientRect();rivalRectAt=stamp;
+      }
+      const {left,bottom,width,height}=rivalRect;
+      if(width<10||height<10)return;
+      const span=2.75*width/height,slot=span/players.length;
+      rivalCam.left=-span/2;rivalCam.right=span/2;rivalCam.top=1.375;rivalCam.bottom=-1.375;rivalCam.updateProjectionMatrix();
+      players.forEach((p,i)=>{
+        const entry=rivals.get(p.id),cast=entry?.cast;if(!cast)return;
+        rivalWorld.add(cast.root);cast.root.visible=true;
+        // Fixed portrait slot, independently of the remote road lane.
+        cast.root.position.set(slot*(i+.5)-span/2,.035+Math.min(.21,(entry.visualY||0)*.14),0);
+        cast.root.rotation.y=PI-.37;cast.root.scale.setScalar(Math.min(1,slot/1.68));
+      });
+      renderer.getViewport(viewport);
+      renderer.setViewport(left,h-bottom,width,height);
+      renderer.setScissor(left,h-bottom,width,height);
+      renderer.setScissorTest(true);
+      try{renderer.render(rivalWorld,rivalCam)}
+      finally{renderer.setScissorTest(false);renderer.setViewport(viewport)}
+    },
     setSkin(id,inShop=false){
       preview=inShop;outfit=skinById(id);
       const model=outfit.model;
@@ -551,6 +873,7 @@ export async function createView(canvas,quality='high'){
       prepareEpoch++;unmountEnvironment();view.resize();
     },
     resize(){
+      rivalRect=null;
       const width=Math.max(1,canvas.clientWidth||innerWidth),height=Math.max(1,canvas.clientHeight||innerHeight);
       const scale=quality==='high'?1.5:quality==='medium'?1:.73;
       const pixels=quality==='high'?2304000:quality==='medium'?1480000:960000;
@@ -568,7 +891,7 @@ export async function createView(canvas,quality='high'){
       open=true;
       await Promise.all(missing().map(async n=>{
         try{
-          const asset=await load.loadAsync(new URL('./assets/characters/'+n+'.glb'+(n==='rehan'?'?v=rig2':''),import.meta.url).href);
+          const asset=await load.loadAsync(new URL('./assets/characters/'+n+'.glb'+(n==='rehan'?'?v=sleeves1':n==='jayden'?'?v=armreview25':''),import.meta.url).href);
           if(life){
             actors[n]=new Cast(n,asset,world);
             if(n==='rehan'){
@@ -583,7 +906,7 @@ export async function createView(canvas,quality='high'){
       view.waiting=missing();view.loaded=!view.waiting.length;
       return view.loaded;
     },
-    render(s,dt=0,menu=false,home=menu){
+    render(s,dt=0,menu=false,home=menu,raceOutcome='',raceEnd=0){
       if(!life||!s?.track)return;
       ensureEnvironment(s,menu);
       dt=Math.max(0,Math.min(.12,dt));
@@ -601,7 +924,7 @@ export async function createView(canvas,quality='high'){
       if(!ready)return;
       const end=!menu&&s.status==='caught';
       const next=menu?'menu':end?'end':'race';
-      const switched=fresh||next!==mode;mode=next;
+      const switched=fresh||next!==mode;mode=next;if(switched)raceBossVisible=false;
       env.update(s,dt,motion);
       const p1=actors.rehan,p2=actors.jayden;
       const shopping=menu&&preview,menuBoss=menu&&home&&!shopping;
@@ -710,7 +1033,8 @@ export async function createView(canvas,quality='high'){
         const pre=track.sample(s.distance-3.2,0).yaw,post=track.sample(s.distance+4.5,0).yaw;
         const desired=pre+.5*wrap(post-pre);
         heading=switched?at.yaw:heading+wrap(desired-heading)*fade(dt,14);
-        focusX=switched?s.x:mix(focusX,s.x,fade(dt,8.5));
+        focusX=switched?s.x:mix(focusX,s.x,fade(dt,track.race?15:8.5));
+        const laneFollow=track.race?(portrait?.99:.79):(portrait?.57:.31);
         // The first obstacle is at 40 m. Ease from a two-shot to Rehan's
         // shoulders well ahead of the first decision, including on touch.
         const intro=motion?1-smooth((s.distance-2)/15.5):0;
@@ -727,9 +1051,9 @@ export async function createView(canvas,quality='high'){
         const reveal=Math.max(intro,tension,glance)*(1-.77*lean);
         const flex=portrait?Math.min(1.65,1/aspect):1;
         const travel=(portrait?4.38+.58*(flex-1):3.96)+.48*lean+.17*lift;
-        const dist=mix(travel,Math.max(travel,Math.min(7.8,s.gap+(portrait?3.35:2.95))),reveal);
-        const shift=(portrait?(.85-.56*intro):2.31)*reveal;
-        const axis=onGrade(track,s.distance,focusX*(portrait?.57:.31));
+        const dist=(track.race?(portrait?1.25:1.45):0)+mix(travel,Math.max(travel,Math.min(7.8,s.gap+(portrait?3.35:2.95))),reveal);
+        const shift=(portrait?(.85-.56*intro):2.31)*reveal*(track.race?.60:1);
+        const axis=onGrade(track,s.distance,focusX*laneFollow);
         axis.yaw=heading;
         const bob=reduced*.012*sin(2*PI*2.92*s.time);
         const shake=reduced*s.shake*.115;
@@ -741,15 +1065,20 @@ export async function createView(canvas,quality='high'){
         const grade=(roadHeight(track,s.distance+5)-roadHeight(track,s.distance-5))*.10;
         place(cameraPos,axis,shift+.11+shake*sin(time*112),y+dy+bob+shake*cos(time*97)-grade*dist*.53,dist);
         place(focus,axis,-.39*reveal,1.04+dy+.32*intro+grade*1.25,-2.30+intro*1.25);
-        fov=(portrait?65:58)+reduced*((speed-9)*.43+lean*2)+1.15*reveal;
+        fov=(track.race?(portrait?5:3):0)+(portrait?65:58)+reduced*((speed-9)*.43+lean*2)+1.15*reveal;
         if(p2){
           const dz=dist-s.gap;
           // When a lane swap puts Jayden on the runner's line of sight, the
           // cutaway is based on projected separation, not the scripted gap.
-          const lateral=s.bossX-s.x-((shift+.11+focusX*(portrait?.57:.31)-s.x)*s.gap/dist);
+          const lateral=s.bossX-s.x-((shift+.11+focusX*laneFollow-s.x)*s.gap/dist);
           const clear=smooth((Math.abs(lateral)-.32)/.30);
           const visibility=smooth((dz-1.37)/.48)*clear;
-          p2.coverage.value=visibility;
+          if(track.race){
+            // Reject near-camera coverage in a race instead of exposing a
+            // stippled, oversized Jayden between closely packed runners.
+            raceBossVisible=visibility>(raceBossVisible?.66:.80);
+            p2.root.visible=raceBossVisible;p2.coverage.value=Number(raceBossVisible);
+          }else p2.coverage.value=visibility;
           // The shader discards every fragment when coverage is zero. On
           // shadow-free presets, skip the mesh submission entirely; the
           // separate contact shadow and all animation/game state are intact.
@@ -757,6 +1086,11 @@ export async function createView(canvas,quality='high'){
           // first on-screen chase beat has to upload/compile the entire GLB.
           if(visibility===0&&!renderer.shadowMap.enabled&&p2.coverage.warmed())p2.root.visible=false;
         }
+      }
+      if(raceOutcome==='win'&&!end){
+        const beat=Math.min(1,raceEnd/.83);
+        if(motion){a.y+=.48*sin(PI*beat);ya+=PI*.80*smooth(beat);tiltA+=.17*sin(2*PI*beat);}
+        p1?.pose(beat<.8?'Jump':'Idle',dt,.70);
       }
       if(p1){p1.root.position.copy(a);p1.root.rotation.set(0,ya,tiltA,'YXZ')}
       if(p2){p2.root.position.copy(b);p2.root.rotation.set(0,yb,tiltB,'YXZ')}
@@ -779,12 +1113,46 @@ export async function createView(canvas,quality='high'){
       if(menu)cam.setViewOffset(w,h,offsetX,offsetY,w,h);
       else if(cam.view?.enabled)cam.clearViewOffset();
       else cam.updateProjectionMatrix();
+      if(rivalLabels)rivalLabels.hidden=!track.race||menu||end;
+      if(track.race&&rivals.size){
+        cam.updateMatrixWorld();
+        projectRival(ownRivalFrame,a);
+        roadRivals.length=0;
+        let besideOwn=0;
+        if(selfRivalLabel.label)selfRivalLabel.label.hidden=true;
+        for(const entry of rivals.values()){
+          if(entry.label)entry.label.hidden=true;
+          const root=entry.cast?.root;
+          entry.grouped=0;
+          if(!root||root.parent!==world||!root.visible){entry.worldVisible=false;entry.shadow.visible=false;continue;}
+          const f=entry.frame;projectRival(f,root.position);
+          const onScreen=Math.abs(f.x)<1+f.width&&Math.abs(f.y)<1+f.height;
+          const safe=f.depth>=Math.max(2.05,ownRivalFrame.depth*(entry.worldVisible?.65:.70));
+          entry.worldVisible=safe&&onScreen;root.visible=entry.shadow.visible=entry.worldVisible;
+          if(entry.worldVisible)roadRivals.push(entry);
+        }
+        // Draw one body in a near-identical screen/depth cluster. Keep every
+        // racer in their own HUD slot; no change to physics or remote positions.
+        roadRivals.sort((x,y)=>x.frame.depth-y.frame.depth);
+        for(let i=0;i<roadRivals.length;i++){
+          const entry=roadRivals[i],f=entry.frame;
+          let owner=null;
+          if(overlappingRivals(f,ownRivalFrame)){besideOwn++;owner=selfRivalLabel;}
+          else for(let j=0;j<i;j++){
+            const lead=roadRivals[j];
+            if(lead.worldVisible&&overlappingRivals(f,lead.frame)){lead.grouped++;owner=lead;break}
+          }
+          if(owner)entry.worldVisible=entry.cast.root.visible=entry.shadow.visible=false;
+        }
+        if(besideOwn)updateRivalLabel(selfRivalLabel,ownRivalFrame,besideOwn);
+        for(const entry of roadRivals)if(entry.grouped)updateRivalLabel(entry,entry.frame,entry.grouped);
+      }
       renderer.render(world,cam);
       frozenState=still?s:null;
     },
     dispose(){
       if(!life)return;
-      life=false;prepareEpoch++;leaveHome(true);unmountEnvironment();trail.dispose();
+      life=false;prepareEpoch++;leaveHome(true);unmountEnvironment();view.clearRivals();trail.dispose();victoryCG?.dispose();lineGeo.dispose();lineMat.dispose();
       for(const cast of new Set([...Object.values(actors),...runners.values()]))cast.dispose(true);
       runners.clear();pending.clear();
       renderer.dispose();

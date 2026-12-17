@@ -514,6 +514,7 @@
 
 #ui .mini{grid-template-columns:repeat(5,minmax(0,1fr))}
 .stage-loading-memory{position:absolute;margin:0;right:max(6vw,env(safe-area-inset-right) + 20px);top:50%;transform:translateY(-50%);width:min(36vw,410px);padding:6px 6px 9px;color:#f9e9ce;border:1px solid #f4d09e65;border-radius:14px;background:#101719ee;box-shadow:0 16px 44px #0008;display:grid;gap:7px;text-align:center}
+.stage-loading-memory:not([data-ready]),.stage-loading-art:not([data-ready]){visibility:hidden}
 .stage-loading-memory img{width:100%;height:clamp(150px,50vh,430px);object-fit:contain;display:block;border-radius:9px;background-color:#151c1e}
 .stage-loading-memory figcaption{font-size:12px;letter-spacing:.15em;font-weight:800;color:#e6c48d}
 #ui .panel-gallery{width:min(54em,100%)}

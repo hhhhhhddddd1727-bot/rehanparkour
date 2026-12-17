@@ -1,8 +1,10 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
-import {createSim} from './sim.mjs';
-import {createView} from './scene.mjs';
-import {createUI} from './ui.mjs';
+import {createSim} from './sim.mjs?v=20';
+import {createView} from './scene.mjs?v=23';
+import {createUI} from './ui.mjs?v=22';
+import {createRace} from './race.mjs?v=23';
+import {createRaceFX} from './race-fx.mjs';
 
 const canvas=document.querySelector('#game'), boot=document.querySelector('#boot');
 const qa=new URLSearchParams(location.search).get('qa')==='1';
@@ -10,7 +12,7 @@ let state=createSim(1,0x5011), screen='menu', view, finished=false, prev=0, accu
 const STEP=1/120;
 const seed=()=>crypto.getRandomValues(new Uint32Array(1))[0];
 const introDuration=2.8;
-let opening=0, transition=0;
+let opening=0, transition=0, raceEnd=0, raceSkin='';
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const painted=()=>Promise.race([new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))),wait(110)]);
 const skip=document.createElement('button');
@@ -24,24 +26,38 @@ skip.onclick=()=>endOpening();
 window.addEventListener('keydown',e=>{
   if(opening&&e.code==='Enter'){e.preventDefault();endOpening()}
 });
-async function enterLevel(next,{intro}){
+async function enterLevel(next,{intro,online=false,skin}={}){
   const token=++transition;
   endOpening(false);hideLocation();screen='stage-loading';finished=false;accumulator=hudElapsed=0;
   state=next;
   const artwork=ui.loadingLevel(state.level);
-  const minimum=wait(420);
+  const minimum=wait(920);
+  // A fast course build must not skip a portrait that arrives a little later.
+  // Cap the wait so an unavailable image never prevents playing.
+  const photoHold=Promise.race([artwork,wait(2500).then(()=>false)]).then(async visible=>{
+    if(!visible||token!==transition)return;
+    await painted();
+    if(token===transition)await wait(500);
+  });
   try{
     // Give the loading card a paint before allocating the new environment.
     await painted();
     if(token!==transition)return;
-    const [ready]=await Promise.all([view.prepare(state,{menu:false}),Promise.race([artwork,wait(850)]),minimum]);
+    if(online){
+      raceSkin=skin||'classic';
+      view.prepareRaceCast?.(race.rivals()); // Parallel asset fetch, never an extra countdown gate.
+      await view.setSkin(raceSkin);if(token!==transition)return;
+    }
+    const [ready]=await Promise.all([view.prepare(state,{menu:false}),photoHold,minimum]);
     if(token!==transition)return;
     if(ready===false)throw Error('Course preparation did not complete');
   }catch(error){
-    if(token===transition){console.error(error);screen='stage-load-error';ui.loadingLevelError(state.level);}
+    if(token===transition){console.error(error);if(online)race.exit();else{screen='stage-load-error';ui.loadingLevelError(state.level);}}
     return;
   }
-  prev=0;screen='play';ui.resume();ui.collectPicture(state.level);
+  prev=0;
+  if(online){screen='race-wait';ui.lineup();race.countdown(!race.outcome);return;}
+  screen='play';ui.resume();ui.collectPicture(state.level);
   if(intro&&ui.settings.motion){
     opening=introDuration;
     document.body.classList.add('chase-opening');
@@ -53,13 +69,13 @@ function start(level){
   if(!view||!Number.isInteger(level)||level<0||level>LEVELS.length)return;
   void enterLevel(createSim(level,seed()),{intro:true});
 }
-function pause(){if(screen==='play'&&state.status==='running'){endOpening(false);hideLocation(); screen='pause'; ui.pause();}}
+function pause(){if(race.active){race.pause();return;}if(screen==='play'&&state.status==='running'){endOpening(false);hideLocation(); screen='pause'; ui.pause();}}
 function resume(){if(screen==='pause'){screen='play'; accumulator=0; ui.resume();}}
 async function menu(){
   if(!view)return;
   const token=++transition;
   endOpening(false);hideLocation();screen='stage-loading';accumulator=hudElapsed=0;
-  state=createSim(1,0x5011);
+  state=createSim(1,0x5011);raceEnd=0;raceSkin='';view.setSkin(ui.equipped);
   ui.loadingHome();
   try{
     await painted();
@@ -79,13 +95,71 @@ function retry(){
 }
 const ui=createUI({
   skin:(id,preview)=>view?.setSkin(id,preview),
-  start, action:(name)=>{ if(screen==='play'&&state.status==='running'){endOpening();state.input(name)} },
-  pause,resume,menu,retry,
-  settings:(opts)=>{ if(view){ view.setQuality(opts.quality); view.setMotion?.(opts.motion); } }
+  start,race:()=>race.open(),modal:()=>race.dialogOpen,racing:()=>race.active, action:(name)=>{ if(screen==='play'&&state.status==='running'&&!race.outcome){endOpening();state.input(name)} },
+  pause,resume,menu:()=>race.active?race.exit():menu(),retry,
+  settings:(opts)=>{ raceMotion=opts.motion;rearEnabled=opts.rearView;if(!rearEnabled)stopRear();if(view){ view.setQuality(opts.quality); view.setMotion?.(opts.motion); } }
+});
+let raceMotion=ui.settings.motion,rearEnabled=ui.settings.rearView,rearHeld=false,rearTimer=0;
+const rearPanel=document.createElement('aside'),rearHeading=document.createElement('span'),rearLens=document.createElement('div'),rearStatus=document.createElement('div');
+rearPanel.className='race-rear';rearPanel.hidden=true;
+rearHeading.className='race-rear-title';rearLens.className='race-rear-lens';rearStatus.className='race-rear-status';
+rearPanel.append(rearHeading,rearLens,rearStatus);canvas.after(rearPanel);
+const hello=document.createElement('div');
+hello.className='race-lineup-hello';hello.hidden=true;hello.setAttribute('aria-hidden','true');canvas.after(hello);
+let lastGreetingStart=null;
+const greet=()=>{
+  if(!ui.settings.sfx)return;
+  const lang=ui.settings.lang==='zh'?'zh':'en';
+  const voice=new Audio(new URL('./assets/audio/race-hi-'+lang+'.mp3',import.meta.url));
+  voice.volume=.72;voice.play().catch(()=>{}); // Text stays visible if a browser blocks audio.
+};
+const victoryBanner=document.createElement('aside'),victoryKicker=document.createElement('span'),victoryName=document.createElement('strong'),victoryTeam=document.createElement('span');
+victoryBanner.className='race-victory-banner';victoryBanner.hidden=true;
+victoryBanner.append(victoryKicker,victoryName,victoryTeam);canvas.after(victoryBanner);
+function paintVictory(winner){
+  if(victoryBanner.hidden){
+    const zh=ui.settings.lang==='zh';
+    victoryKicker.textContent=winner.coWinners.length?(zh?'\u5171\u540c\u83b7\u80dc':'SURVIVAL WINNERS'):(zh?'\u51a0\u519b':'RACE WINNER');
+    victoryName.textContent=winner.name;
+    victoryTeam.textContent=winner.coWinners.length?'+ '+winner.coWinners.join(' \u00b7 '):'';
+    victoryBanner.hidden=false;
+  }
+}
+function stopRear(){rearHeld=false;rearPanel.hidden=true}
+function canRear(){return rearEnabled&&screen==='play'&&ui.screen==='running'&&race.active&&!race.outcome&&!race.dialogOpen&&!document.hidden}
+window.addEventListener('pointerdown',e=>{
+  if(e.pointerType!=='mouse'||e.button!==2||!canRear())return;
+  e.preventDefault();rearHeld=true;rearTimer=0;
+},true);
+window.addEventListener('pointerup',e=>{if(e.button===2)stopRear()},true);
+window.addEventListener('mouseup',e=>{if(e.button===2&&rearHeld)stopRear()},true);
+window.addEventListener('pointermove',e=>{if(rearHeld&&e.pointerType==='mouse'&&!(e.buttons&2))stopRear()},true);
+window.addEventListener('pointercancel',stopRear);
+window.addEventListener('blur',stopRear);
+document.addEventListener('visibilitychange',stopRear);
+window.addEventListener('contextmenu',e=>{if(canRear()&&e.button===2)e.preventDefault()},true);
+function paintRear(timestamp,rivals){
+  if(!rearHeld||!canRear()){if(!rearPanel.hidden||rearHeld)stopRear();return}
+  if(rearPanel.hidden||timestamp>=rearTimer){
+    const zh=ui.settings.lang==='zh';
+    const positions=rivals.filter(p=>p.status!=='dnf').map(p=>({p,delta:(Number(p.distance)||0)-state.distance})).sort((a,b)=>Math.abs(a.delta)-Math.abs(b.delta));
+    rearHeading.textContent=zh?'后视镜':'REAR VIEW';
+    const names=positions.map(({p,delta})=>p.name+' '+(delta>1?'↑':delta<-1?'↓':'·')+Math.round(Math.abs(delta))+'m'+(p.sampleAt&&race.now()-p.sampleAt>2000?'…':''));
+    const label=names.join('  ·  ')||(zh?'无队友':'No rivals');
+    rearStatus.textContent=label;rearStatus.title=label;
+    rearTimer=timestamp+200;
+  }
+  rearPanel.hidden=false;
+  view.renderRear?.(state,rearLens);
+}
+const raceFX=createRaceFX();
+const race=createRace({lang:()=>ui.settings.lang,menu,ruleset:2,
+  prepare:(seed,skin,spawn,raceMode,raceRuleset)=>void enterLevel(createSim(0,seed,{race:true,spawn,raceMode,raceRuleset}),{online:true,skin}),
+  finish:()=>{raceEnd=0;},applyItem:kind=>state.applyRaceItem?.(kind)
 });
 if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
-  screen,opening,stream:view?.streamStats?.(),encounter:state.encounter?.kind,status:state.status, level:state.level, lane:state.lane, distance:state.distance, coins:state.coins,
-  score:state.score, bossAction:state.bossAction, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
+  screen,opening,race:race.active?{active:true,outcome:race.outcome,mode:race.mode,skin:raceSkin,runnerViews:view?.rivalCount??0,rivalModels:view?.rivalDebug?.()??[]}:null,stream:view?.streamStats?.(),encounter:state.encounter?.kind,status:state.status, level:state.level, lane:state.lane, distance:state.distance, coins:state.coins,
+  score:state.score, raceDifficulty:state.track?.difficultyAt?.(state.distance)??null, bossAction:state.bossAction, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
   magnet:state.magnet, warning:state.warning?{...state.warning,lanes:state.warning.lanes?.slice()}:null, checkpoint:state.checkpoint,
   length:state.length, speed:state.speed, theme:state.theme, stars:state.stars, endTime:state.endTime,
   x:state.x, jumpHeight:state.jumpHeight??state.y, slide:state.slide??state.sliding,
@@ -93,13 +167,28 @@ if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
   turn:state.turn, phase:state.phase, y:state.y, sliding:state.sliding, waiting:view?.waiting?.slice(),
   loaded:view?.loaded,runner:view?.actors.rehan?.name,pose:view?.actors.rehan?.current, renderer:view?.renderer?{...view.renderer.info.render,...view.renderer.info.memory}:null
 })});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();prev=0;});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&!race.active)pause();prev=0;});
 window.addEventListener('resize',()=>view?.resize());
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault(); pause(); boot.hidden=false; boot.textContent='图形暂不可用 · Graphics context lost. Reload to continue.';});
 function loop(timestamp){
   const dt=prev?Math.min(.075,Math.max(0,(timestamp-prev)/1000)):0; prev=timestamp;
   if(screen==='stage-loading'||screen==='stage-load-error'){
+      hello.hidden=true;
+    stopRear();victoryBanner.hidden=true;
     requestAnimationFrame(loop);return;
+  }
+  if(screen==='race-wait'){
+    const left=race.startAt()-race.now();
+    if(race.outcome||left<=0){hello.hidden=true;screen='play';accumulator=0;ui.resume();race.countdown(false,!race.outcome&&left>-1400);}
+    else{
+      hello.textContent=ui.settings.lang==='zh'?'你好！':'Hi!';
+      hello.hidden=left<5500;
+      if(!hello.hidden&&lastGreetingStart!==race.startAt()){
+        lastGreetingStart=race.startAt();greet();
+      }
+      view.renderRaceIntro?.(race.rivals(),dt,left/1000,state);
+      requestAnimationFrame(loop);return;
+    }
   }
   if(opening>dt){
     const beat=Math.floor((introDuration-opening)*3.6);
@@ -117,16 +206,36 @@ function loop(timestamp){
     requestAnimationFrame(loop);return;
   }
   if(opening)endOpening();
-  if(screen==='play'){
+  if(screen==='play'&&race.outcome){
+    raceEnd+=dt;
+    const winner=race.podium;
+    if(winner&&raceEnd<3.35&&view.renderVictory?.(winner,dt,raceEnd,state)){
+      stopRear();paintVictory(winner);
+      requestAnimationFrame(loop);return;
+    }
+    if(!winner&&state.status==='caught'&&state.endTime<2.5)state.update(dt);
+    if(raceEnd>=(winner?3.35:1.15)){victoryBanner.hidden=true;screen='result';race.display();}
+  }else if(screen==='play'){
     accumulator+=dt;
     while(accumulator>=STEP){state.update(STEP); accumulator-=STEP;}
-    for(const e of state.drain())ui.event(e);
+    const events=state.drain();
+    if(race.active){race.frame(state);race.revive(state);}
+    for(const e of events){
+      if(race.active&&e.type==='race-air-gem')race.gem(e.id);
+      if(race.active&&e.type==='race-item-blocked'&&e.kind==='banana')raceFX.announce('blocked');
+      ui.event(e);
+    }
     hudElapsed+=dt; if(hudElapsed>=.055){ui.hud(state);hudElapsed=0;}
-    if(!finished&&(state.status==='won'||(state.status==='caught'&&state.endTime>=2.5))){
+    if(!race.active&&!finished&&(state.status==='won'||(state.status==='caught'&&state.endTime>=2.5))){
       finished=true; screen='result'; ui.hud(state);ui.finish(state,state.status==='won');
     }
   }
-  view.render(state,screen==='pause'||screen==='result'?0:dt,screen==='menu',ui.screen==='menu');
+  raceFX.update(state,{active:race.active&&state.raceMode==='score',motion:raceMotion,outcome:race.outcome});
+  const opponents=race.active?race.rivals():[];
+  if(race.active)view.placeRivals?.(opponents,state,dt,race.outcome,race.now());
+  view.render(state,screen==='pause'||screen==='result'?0:dt,screen==='menu',ui.screen==='menu',race.outcome,raceEnd);
+  paintRear(timestamp,opponents);
+  if(race.active)view.renderRivals?.(opponents,race.viewport,dt,race.outcome,race.now());else if(view.rivalCount)view.clearRivals();
   requestAnimationFrame(loop);
 }
 try{
@@ -136,7 +245,7 @@ try{
     if(view.waiting?.length) throw new Error('Missing game characters: '+view.waiting.join(', '));
   }
   if(await view.prepare(state,{menu:true})===false)throw Error('Menu preparation did not complete');
-  boot.hidden=true;ui.ready();
+  boot.hidden=true;ui.ready();race.boot();
   requestAnimationFrame(loop);
 }catch(err){
   console.error(err);

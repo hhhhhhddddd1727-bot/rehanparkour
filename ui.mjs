@@ -89,7 +89,7 @@ function readSave(){
   const on=(k,def=true)=>typeof pref[k]==='boolean'?pref[k]:def;
   return {
     settings:{lang:pref.lang==='en'?'en':'zh',quality:['low','medium','high'].includes(pref.quality)?pref.quality:(matchMedia('(pointer:coarse)').matches?'medium':'high'),
-      music:on('music'),sfx:on('sfx'),motion:on('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),touchLayouts:readTouchLayouts(pref.touchLayouts)},
+      music:on('music'),sfx:on('sfx'),rearView:on('rearView',false),motion:on('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),touchLayouts:readTouchLayouts(pref.touchLayouts)},
     unlocked,
     stages:Array.from({length:LEVELS.length+1},(_,i)=>{
       const r=data.stages?.[i];return r&&i>0?{stars:bounded(integer(r.stars),0,3),score:integer(r.score)}:null;
@@ -141,6 +141,7 @@ export function createUI(callbacks){
         <div class="menu-actions">
           ${BTN('play',`<span><strong>${t('关卡模式','Level Mode')}</strong><small>${pad(data.unlocked)} / ${title(data.unlocked)}</small></span>${ico('arrow')}`,'cta gold level-cta','play')}
           ${BTN('infinite',`<strong>${title(0)}</strong>${ico('arrow')}`,'cta dark','infinite')}
+          ${BTN('race',"<strong>"+t('好友生存赛（主站）','Multiplayer (main site)')+"</strong>",'cta dark race-entry','infinite','','data-race-open')}
           <nav class="mini">${['levels','gallery','records','controls','settings'].map(k=>BTN(k,`<span>${k==='gallery'?t('图鉴','Gallery'):k==='levels'?t('选关','Levels'):k==='records'?t('排行','Records'):k==='controls'?t('操作','Controls'):L(k)}</span>`,'',k,'',`aria-label="${L(k)}"`)).join('')}</nav>
           ${storageNote()}
         </div>
@@ -235,6 +236,7 @@ export function createUI(callbacks){
       ${BTN('lang',`<span>${t('语言','Language')}</span><b>${t('简体中文 / EN','English / 中文')}</b>`,'setting')}
       <div class="setting"><span>${t('画质','Graphics')}</span><div class="chooser">${['low','medium','high'].map((q,i)=>BTN('quality',t(['低','中','高'][i],['Low','Mid','High'][i]),'','',q,`aria-pressed="${opts.quality===q}"`)).join('')}</div></div>
       ${toggle('music',t('背景音乐','Music'))}${toggle('sfx',t('音效和环境声','Effects & ambience'))}
+      ${toggle('rearView',t('多人后视镜（按住右键）','Multiplayer rear view (hold right-click)'))}
       ${toggle('motion',t('镜头晃动与动效','Camera shake & motion'))}
       ${BTN('touch-edit',`<span>${t('触屏键位','Touch controls')}</span><b>${t('自定义位置和大小','Edit layout & size')}</b>`,'setting')}
     </div>`);
@@ -426,8 +428,18 @@ export function createUI(callbacks){
         ${BTN('menu',t('返回菜单','Back to menu'),'stage-loading-back','')}
       </div>
     </section>`);
-    const images=[...root.querySelectorAll('.stage-loading img')];
-    return Promise.all(images.map(art=>art.decode().catch(()=>{(art.closest('figure')??art).hidden=true})));
+    const background=root.querySelector('.stage-loading-art');
+    const portrait=root.querySelector('.stage-loading-memory img');
+    function reveal(art){
+      const frame=art.closest('figure')??art;
+      return art.decode().then(()=>{
+        if(!art.isConnected)return false;
+        frame.dataset.ready='';
+        return true;
+      },()=>{frame.hidden=true;return false});
+    }
+    const backgroundReady=reveal(background);
+    return portrait?reveal(portrait):backgroundReady;
   }
   function loadingHome(){
     swap('loading',`<div class="boot-logo" role="status">${badge}<b>RehanParkour</b><i></i></div>`);
@@ -458,7 +470,8 @@ export function createUI(callbacks){
     if(e.type==='clear'&&e.near&&sim)sim.nearMissUntil=sim.time+.22;
     audio.play(e.type==='attackHit'?'reward':e.type==='attackStart'?'tap':e.type,e);
     switch(e.type){
-      case 'coin':wallet.collect();break;
+      case 'coin':if(!callbacks.racing?.())wallet.collect();break;
+      case 'race-air-gem':say(t('空中宝石 · 获取道具','Air Gem · Item pickup'),950);break;
       case 'encounter':say(t(...encounters[e.kind][1]),1900);break;
       case 'attackHit':{
         const labels={punch:['反击成功','Counter landed'],parry:['完美格挡','Charge deflected']};
@@ -466,6 +479,7 @@ export function createUI(callbacks){
       }
       case 'reward':say('+'+e.points,800);break;
       case 'caught':root.classList.add('capturing');break;
+      case 'race-recovered':root.classList.remove('capturing');say(t('继续跑！','Back in the race!'),900);break;
       case 'save':case 'hit':{
         clearTimeout(blinkTimer);root.classList.remove('wounded','shielded');
         root.classList.add(e.type==='save'?'shielded':'wounded');
@@ -511,7 +525,7 @@ export function createUI(callbacks){
       box.dataset.tint=tint;box.classList.toggle('now',now);
       elements.cue.innerHTML=ico(symbol)+`<strong>${message}</strong>`+
         (timed&&!safe?`<b>${now?t('现在！','NOW!'):t('准备','Ready')}</b>`:'')+
-        (k==='block'&&lanes.length?`<span class="lane-map">${[-1,0,1].map(l=>`<i class="${lanes.includes(l)?'blocked':''}"></i>`).join('')}</span>`:'');
+        (k==='block'&&lanes.length?`<span class="lane-map">${(s.track.lanes||[-1,0,1]).map(l=>`<i class="${lanes.includes(l)?'blocked':''}"></i>`).join('')}</span>`:'');
     }
     elements.timing.style.width=pct(dur/(turn?1.82:k==='slam'?1.8:k==='charge'?1.62:1.36));
   }
@@ -563,7 +577,7 @@ export function createUI(callbacks){
     switch(key){
       case 'lang':opts.lang=t('en','zh');lang();break;
       case 'quality':if(!['low','medium','high'].includes(value))return;opts.quality=value;break;
-      case 'music':case 'sfx':case 'motion':opts[key]=!opts[key];lang();break;
+      case 'rearView':case 'music':case 'sfx':case 'motion':opts[key]=!opts[key];lang();break;
       case 'mute':opts.music=opts.sfx=!(opts.music||opts.sfx);break;
     }
     save();audio.unlock();audio.sync();callbacks.settings?.({...opts});
@@ -597,10 +611,11 @@ export function createUI(callbacks){
       case 'touch-reset':touchDraft=touchDefaults();touchReset=true;paintTouch();break;
       case 'touch-save':if(screen==='touch-edit'){if(touchReset)delete opts.touchLayouts[touchEditingMode];else opts.touchLayouts[touchEditingMode]=touchDraft;save();settings();}break;
       case 'touch-select':if(screen==='touch-edit'&&touchKeys.includes(value)){touchSelected=value;paintTouch();}break;
-      case 'quality':case 'motion':case 'sfx':case 'music':case 'lang':case 'mute':choose(key,value);break;
+      case 'rearView':case 'quality':case 'motion':case 'sfx':case 'music':case 'lang':case 'mute':choose(key,value);break;
       case 'back':back();break;
       case 'play':start(data.unlocked);break;
       case 'infinite':start(0);break;
+      case 'race':callbacks.race?.();break;
       case 'stage':start(Number(value));break;
       case 'next':start(current+1);break;
       case 'restart':start(current);break;
@@ -617,7 +632,7 @@ export function createUI(callbacks){
     tap(b.dataset.action,b.dataset.value);
   });
   on(window,'keydown',e=>{
-    if(e.ctrlKey||e.altKey||e.metaKey||e.isComposing)return;
+    if(callbacks.modal?.()||e.ctrlKey||e.altKey||e.metaKey||e.isComposing)return;
     const k=e.code;
     if(k==='Escape'||k==='KeyP'&&(screen==='running'||screen==='paused')){
       if(['menu','loading','error'].includes(screen))return;
@@ -671,7 +686,7 @@ export function createUI(callbacks){
     get equipped(){return wallet.equipped},
     get settings(){return {...opts}},
     get screen(){return screen},
-    ready:showMenu, pause, resume, menu:showMenu, loadingHome, loadingLevel, loadingLevelError, hud, event, finish,
+    ready:showMenu, lineup(){swap('race-lineup','')}, pause, resume, menu:showMenu, loadingHome, loadingLevel, loadingLevelError, hud, event, finish,
     collectPicture(i){if(i>0&&wallet.collectPicture(i))say(t('新照片已加入图鉴','New photo added to the gallery'),2100);},
     error(msg){panel('error',L('error'),'<p id="boot-error" role="alert"></p>','');root.querySelector('#boot-error').textContent=msg},
     dispose(){handlers.abort();audio.dispose();clearTimeout(toastTimer);clearTimeout(blinkTimer);root.replaceChildren()}
