@@ -1,9 +1,9 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
 import {createSim} from './sim.mjs?v=challenge25';
-import {createView} from './scene.mjs?v=challenge25';
+import {createView} from './scene.mjs?v=precision26';
 import {createUI} from './ui.mjs?v=challenge25';
-import {createRace} from './race.mjs?v=23';
+import {createRace} from './race.mjs?v=22';
 import {createRaceFX} from './race-fx.mjs';
 
 const canvas=document.querySelector('#game'), boot=document.querySelector('#boot');
@@ -153,7 +153,7 @@ function paintRear(timestamp,rivals){
   view.renderRear?.(state,rearLens);
 }
 const raceFX=createRaceFX();
-const race=createRace({lang:()=>ui.settings.lang,menu,ruleset:2,
+const race=createRace({lang:()=>ui.settings.lang,menu,ruleset:3,
   prepare:(seed,skin,spawn,raceMode,raceRuleset)=>void enterLevel(createSim(0,seed,{race:true,spawn,raceMode,raceRuleset}),{online:true,skin}),
   finish:()=>{raceEnd=0;},applyItem:kind=>state.applyRaceItem?.(kind)
 });

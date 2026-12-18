@@ -1,8 +1,9 @@
+import { hasPrecisionDeck } from './precision-render.mjs?v=26';
 // View-only adapter. All collisions, warnings and pursuit distance live in sim.
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as cloneRig} from 'three/addons/utils/SkeletonUtils.js';
-import {createEnvironment} from './environment.mjs?v=challenge25';
+import {createEnvironment} from './environment.mjs?v=precision26';
 import {roadHeight} from './grade.mjs';
 import {skinById} from './skins.mjs';
 import {createVictoryCG} from './victory-cg.mjs?v=22';
@@ -1103,7 +1104,13 @@ export async function createView(canvas,quality='high'){
       if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
       fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
       trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
-      trail.shadows[1].visible=!menu||menuBoss&&!!(crouch||p2);
+      const runnerGround=menu||hasPrecisionDeck(track,s.distance,s.x||0);
+      const chaserGround=menu||hasPrecisionDeck(track,s.bossDistance,s.bossX||0);
+      trail.shadows[0].visible=runnerGround;
+      trail.aura.visible&&=runnerGround;
+      trail.dust.visible&&=runnerGround;
+      trail.shadows[1].visible=chaserGround&&(!menu||menuBoss&&!!(crouch||p2));
+      trail.bossAura.visible&&=chaserGround;
       for(const mesh of [trail.shadows[0],trail.aura])alignShadow(mesh,track,menu?4:s.distance,at.yaw);
       for(const mesh of [trail.shadows[1],trail.bossAura])alignShadow(mesh,track,menu?4:s.bossDistance,bt.yaw);
       if(p2&&p2.coverage.value<.35)trail.bossBubble.visible=trail.bossAura.visible=false;

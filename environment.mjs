@@ -3,7 +3,8 @@
 // The renderer instances a small library of 8 m modules in a moving window.
 import * as T from 'three';
 import { createRelics } from './relics.mjs';
-import { makeGorge } from './gorge.mjs';
+import { makeGorge, quad } from './gorge.mjs';
+import { precisionDecks } from './precision-render.mjs?v=26';
 import { roadHeight } from './grade.mjs';
 import { createFloors } from './routes-pbr.mjs';
 import { domain, domainCorner } from './domain.mjs';
@@ -183,9 +184,9 @@ function court(theme,dir,full){
   }
   return [b,e,g];
 }
-function tile(theme,v,full) {
+function tile(theme,v,full,withRoad=true) {
   const b=new Batch(),e=new Batch(),g=new Batch(),p=atmos[theme],rng=rand(4309+theme*977+v*564);
-  b.box(0,-.48,0,7.995,.925,8,p[5]);
+  if(withRoad)b.box(0,-.48,0,7.995,.925,8,p[5]);
   if(v!==-1){
     if(theme>=12)chapterB.expansionB(theme,b,e,g,v,full,rng);
     else district[theme](b,e,v,p,rng,full,g);
@@ -443,21 +444,36 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     b.box(dir*.22,-.0525,.22,width+1.2,.025,width+1.2,atmos[theme][4]);
     return [b,e,g];
   }
-  function precisionTile(p,d){
-    const b=new Batch(),e=new Batch(),g=new Batch(),z=d===p.center+8?4-(p.gap-8):4;
-    const pale=0xb9b5a6,dark=0x58534e,gold=0xe0b46f;
-    const span=(x,lo,hi,w)=>{const len=hi-lo,mid=(hi+lo)/2;
-      b.box(x,-.38,mid,w,.76,len,dark);b.box(x,-.087,mid,w+.043,.174,len,pale);
-      b.box(x,-.92,mid,w*.68,.38,len*.83,0x71695d);
-    };
-    if(d===p.center-8){
-      span(0,-4,4,8);
-      for(let k=-1;k<=1;k++)b.box(p.from*2+k*.32,.018,-3.52,.18,.034,.56,gold);
-    }else if(d===p.center+8){
-      if(p.gap===8){span(2*p.to,.6,z,p.width);span(0,-4,.6,8);}
-      else span(2*p.to,-4,z,p.width);
-      b.box(2*p.to,.016,z-.24,p.width*.89,.032,.18,gold);
-      for(const dx of [-.38,.38])b.box(2*p.to+dx*p.width,.012,(z-3.6)/2,.045,.024,z+3.6,0xd4c8a4);
+  function precisionTile(p,d,theme){
+    const b=new Batch(),e=new Batch(),g=new Batch(),pale=0xb9b5a6,dark=0x58534e,gold=0xe0b46f;
+    for(const deck of precisionDecks(p,d)){
+      const {x,width:w,lo,hi,role}=deck,len=hi-lo,mid=(hi+lo)/2;
+      // The body ends well below the cap, not at its top. Overlapping
+      // coplanar faces made the landing flash on some GPUs.
+      b.box(x,-.42,mid,w-.06,.66,len-.03,dark);
+      b.box(x,-.082,mid,w,.164,len,pale);
+      if(role!=='runoff')b.box(x,-.92,mid,w*.68,.38,len*.76,0x71695d);
+      const z=role==='launch'?lo+.27:hi-.22;
+      if(role!=='runoff'){
+        const railWidth=role==='launch'?1.50:w*.87, railX=role==='launch'?2*p.from:x;
+        b.box(railX,.018,z,railWidth,.036,.19,gold);
+      }
+      if(role==='landing')for(const dx of [-.38,.38])
+        b.box(x+dx*w,.009,mid,.055,.018,len-.48,0xd4c8a4);
+    }
+    // Canal tiles already have water outside the roadway. Continue that
+    // surface across the broken bridge, safely below the playable deck.
+    if(theme===7)quad(g,[-4.03,-1.39,-3.99],[4.03,-1.39,-3.99],[4.03,-1.39,3.99],[-4.03,-1.39,3.99],0x377d77);
+    else if(theme>=8){
+      // A recessed bed gives the jump a readable, contrasting drop rather
+      // than exposing flat background fog at eye level.
+      b.box(0,-5.45,0,8.65,.85,8,atmos[theme][5]);
+      if(d===p.center+8){
+        const endZ=p.gap===8?.60:-4;
+        b.box(0,-2.98,endZ+.16,8.4,4.13,.32,atmos[theme][5]);
+      }
+      for(const side of [-1,1])
+        b.box(side*4.27,-3.10,0,.18,4.4,8,atmos[theme][4]);
     }
     return [b,e,g];
   }
@@ -478,7 +494,10 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       p.y=roadHeight(track,d);
       const precision=track.precision?.find(q=>Math.abs(q.center-d)<=8);
       if(precision){
-        if(d!==precision.center){const key=[precision.from,precision.to,precision.gap,d-precision.center].join(":");place(batch("tile-precision-"+key,stat,()=>precisionTile(precision,d)).a,p);}
+        if(theme>=7&&!near)
+          place(batch('tile-precision-sides-'+theme+'-'+v,stat,()=>tile(theme,v,!low,false)).a,p);
+        const key=[theme,precision.from,precision.to,precision.gap,d-precision.center].join(":");
+        place(batch("tile-precision-"+key,stat,()=>precisionTile(precision,d,theme)).a,p);
         continue;
       }
       // Right-angle race landings overlap two perpendicular sets of tiles.
