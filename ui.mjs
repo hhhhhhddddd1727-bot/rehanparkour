@@ -1,3 +1,4 @@
+import {PARRY_WINDOW} from './citadel-duel.mjs?v=37';
 import {bossTouchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs?v=swipe24';
 import {createWallet,skins,skinById} from './skins.mjs';
 import {LEVELS} from './levels.mjs';
@@ -371,10 +372,10 @@ export function createUI(callbacks){
     const stat=(k,v)=>`<div><b>${v}</b><small>${k}</small></div>`;
     const fromCp=!won&&current&&s.checkpoint>0;
     const first=won&&current<LEVELS.length?BTN('next',t('下一关','Next stage'),'cta gold','arrow'):fromCp?
-      BTN('retry',t(`从 ${number(s.checkpoint)} 米续关`,`Resume at ${number(s.checkpoint)} m`),'cta gold','checkpoint'):
+      BTN('retry',s.bout?t('\u91cd\u8bd5\u51b3\u6597','Retry duel'):t(`从 ${number(s.checkpoint)} 米续关`,`Resume at ${number(s.checkpoint)} m`),'cta gold','checkpoint'):
       BTN('restart',t('再跑一次','Run again'),'cta gold','retry');
     const fell=s.endReason==='precision-fall';
-    panel('results',fell?t('\u6389\u4e0b\u5e73\u53f0','Fell off the platform'):won?(current===LEVELS.length?t('逃出生天','Escape complete'):t('顺利通关','Stage clear')):t('被 Jayden 逮住了','Caught by Jayden'),
+    panel('results',s.endReason==='duel-defeat'?t('\u51b3\u6597\u5931\u8d25','Defeated in the duel'):won&&s.bout?t('\u51fb\u8d25 Jayden','Jayden defeated'):fell?t('\u6389\u4e0b\u5e73\u53f0','Fell off the platform'):won?(current===LEVELS.length?t('逃出生天','Escape complete'):t('顺利通关','Stage clear')):t('被 Jayden 逮住了','Caught by Jayden'),
       `<div class="result">
        <p class="course">${title(current)}${best?` &nbsp; / &nbsp; <b>${t('新纪录','Personal best')}</b>`:''}</p>
        ${won?stars(r.stars):''}
@@ -397,6 +398,13 @@ export function createUI(callbacks){
         <div class="purse">${ico('coin')}<b id="currency">0</b></div>
         ${iconBtn('pause','pause',L('paused'))}
       </div>
+      <section id="duel" hidden aria-label="${t('Jayden \u5bf9\u51b3','Jayden duel')}">
+          <div class="duel-top"><b id="duel-title">JAYDEN</b><span id="duel-phase"></span></div>
+          <div class="duel-track" role="progressbar" aria-label="Jayden" aria-valuemin="0" aria-valuemax="9" id="duel-health"><i id="duel-fill"></i><b id="duel-hp">9 / 9</b></div>
+          <div class="duel-top"><b>REHAN</b><b id="duel-life"></b></div>
+          <div id="duel-cue" role="status"></div>
+          <div class="duel-timing"><i id="duel-clock"></i></div>
+        </section>
       <div id="powerups">${powers.map(k=>`<span id="${k}" hidden>${ico(k)}${L(k)} <b></b></span>`).join('')}</div>
       <div id="warning" role="status" aria-live="polite" hidden><div id="cue"></div><div class="warning-meter"><i id="timing"></i></div></div>
       <div id="encounter" hidden><span></span><b></b><i></i></div>
@@ -486,6 +494,10 @@ export function createUI(callbacks){
         blinkTimer=setTimeout(()=>root.classList.remove('wounded','shielded'),420);
         say(e.type==='save'?t('护盾抵挡','Shield saved you'):t('Jayden 逼近！','Jayden closing in!'),820);break;
       }
+      case 'duel-warn':case 'duel-echo':audio.play(e.kind==='charge'?'charge':e.kind==='sweep'?'roar':'slam');break;
+      case 'duel-phase':audio.play('roar');break;
+      case 'duel-hurt':audio.play('hit');root.classList.add('wounded');clearTimeout(blinkTimer);blinkTimer=setTimeout(()=>root.classList.remove('wounded'),420);break;
+      case 'duel-victory':audio.play('reward');break;
       case 'checkpoint':say(t('已到达检查点','Checkpoint reached'));break;
       case 'charge':if(e.dodged)say(t('躲开冲锋','Charge evaded'),780);break;
       case 'armor':say(t('肉盾生效 · 躲避不增加间距','Meat Shield · No dodge gains'),1900);break;
@@ -533,6 +545,36 @@ export function createUI(callbacks){
     elements.timing.style.width=pct(dur/(turn?1.82:k==='slam'?1.8:k==='charge'?1.62:precision?1.95:1.36));
   }
   const updateText=(el,value)=>{if(el.textContent!==value)el.textContent=value};
+  function paintDuel(s){
+    const el=elements,b=s.bout;
+    el.duel.hidden=!b;el.pursuit.hidden=!!b;
+    if(!b)return;
+    el.duel.dataset.state=b.state;el.duel.dataset.phase=b.phase;
+    el.duel.dataset.hot=String(b.state==='open'||b.state==='windup'&&b.left<=(b.kind==='charge'?PARRY_WINDOW:.44));
+    updateText(el['duel-phase'],b.phase===3?t('\u6700\u7ec8\u9636\u6bb5','FINAL PHASE'):t('\u9636\u6bb5 ','Phase ')+b.phase+' / 3');
+    updateText(el['duel-title'],t('\u51fb\u8d25 JAYDEN','DEFEAT JAYDEN'));
+    updateText(el['duel-hp'],b.hp+' / 9');
+    if(el['duel-health'].getAttribute('aria-valuenow')!==String(b.hp))el['duel-health'].setAttribute('aria-valuenow',b.hp);
+    el['duel-fill'].style.width=pct(b.hp/9);
+    updateText(el['duel-life'],'\u2665 '.repeat(b.player)+'\u2661 '.repeat(4-b.player));
+    const hot=el.duel.dataset.hot==='true';
+    const cues={
+      arrival:t('\u8bc0\u6597\u5f00\u59cb \u2022 \u8eb2\u907f\u540e\u53cd\u51fb','Duel begins \u2022 Defend, then strike'),
+      rally:b.phase===3?t('\u5de8\u4eba Jayden \u89c9\u9192','Colossal Jayden awakens'):t('\u9636\u6bb5\u5207\u6362 \u2022 \u5c0f\u5fc3\uff01','New phase \u2022 Stay sharp'),
+      defeat:t('Rehan \u5012\u4e0b\u4e86','Rehan is down'),
+      victory:t('Jayden \u5df2\u88ab\u51fb\u8d25','Jayden defeated'),
+      recoil:b.strike?t('\u53cd\u51fb\u6210\u529f','Counter landed'):t('\u5c0f\u5fc3\u4e0b\u4e00\u51fb','Watch for the next attack'),
+      rest:t('\u4e0b\u6b21\u8bb0\u5f97\u53cd\u51fb','Strike when he opens up'),
+      open:t('\u73b0\u5728\u53cd\u51fb\uff01','STRIKE NOW!'),
+    };
+    const danger=b.kind==='charge'?(b.parried?t('\u683c\u6321\u6210\u529f','Parry set'):hot?t('\u73b0\u5728\u683c\u6321\u6216\u95ea\u907f','PARRY OR DODGE!'):t('\u51b2\u649e \u2022 \u95ea\u907f\u6216\u683c\u6321','Charge \u2022 Dodge or parry')):
+      b.kind==='sweep'?(hot?t('\u73b0\u5728\u4e0b\u6ed1\uff01','SLIDE NOW!'):t('\u6a2a\u626b \u2022 \u51c6\u5907\u4e0b\u6ed1','Sweep \u2022 Get ready to slide')):
+      hot?t('\u73b0\u5728\u8df3\uff01','JUMP NOW!'):b.kind==='volley'?
+        (b.follow?t('\u7b2c\u4e8c\u9053\u51b2\u51fb\u6ce2','Second shockwave coming'):t('\u53cc\u91cd\u51b2\u51fb\u6ce2 \u2022 \u8df3\u4e24\u6b21','Double shockwave \u2022 Jump twice')):
+        t('\u91cd\u51fb \u2022 \u51c6\u5907\u8df3\u8dc3','Slam \u2022 Get ready to jump');
+    updateText(el['duel-cue'],b.state==='windup'?danger:cues[b.state]||'');
+    el['duel-clock'].style.width=pct(b.left/b.duration);
+  }
   function hud(s){
     if(screen!=='running'||!active)return;
     sim=s;const el=elements;
@@ -559,11 +601,14 @@ export function createUI(callbacks){
       panel.lastElementChild.style.width=pct((ev.end-s.distance)/62);
     }
     el.keytip.hidden=s.time>5||!!s.warning;
-    const action=s.bossAction;
+    paintDuel(s);
+    const hold=s.bout?.state==='windup'&&s.bout.kind==='charge'&&!s.bout.parried;
+    const action=s.bossAction||(hold?'parry':'');
+    el['combat-pad'].dataset.window=hold&&!s.bossAction?'wait':'go';
     if(action!==combatKey){
       combatKey=action;el['combat-pad'].hidden=!action;
       for(const b of bossPads)b.hidden=b.dataset.action!==action;
-      if(action==='strike')say(t('反击机会 · 出击！','Opening · Strike!'),900);
+      if(action==='strike'&&!s.bout)say(t('反击机会 · 出击！','Opening · Strike!'),900);
     }
     warning(s);
   }

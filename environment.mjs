@@ -13,12 +13,13 @@ import { dungeon } from './dungeon.mjs';
 import { rainmill,rainmillCorner,emberCut,emberCorner } from './wild.mjs';
 import { obstacle } from './obstacles.mjs';
 import { expansionA, expansionACorner } from './expansion-a.mjs';
-import * as chapterB from './expansion-b.mjs';
+import * as chapterB from './expansion-b.mjs?v=citadel37';
 import { makeExpansionFloor, expansionObstacle } from './expansion-road.mjs';
 
 const PI=Math.PI, T2=PI*2, C=T.Color;
 const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
 const ease=t=>t*t*(3-2*t);
+const smoothstep=(a,b,v)=>ease(clamp((v-a)/(b-a)));
 const atmos=[
  null,
  // fog, zenith, sun, stone, mid, shadow, inlay, foliage, floor (light,deep)
@@ -305,6 +306,42 @@ function skyDome(){
     }`
   }));
 }
+// A fixed eclipse behind the final arena, separate from the sky shader used
+// by the other tracks. The halo is one transparent quad, with no bloom pass.
+function citadelSky(){return new T.Mesh(new T.PlaneGeometry(34,34),new T.ShaderMaterial({
+ side:T.DoubleSide,depthWrite:false,transparent:true,
+ vertexShader:`varying vec2 vP;void main(){vP=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ fragmentShader:`varying vec2 vP;void main(){
+  float r=length(vP), a=atan(vP.y,vP.x);
+  float jag=.011*(sin(a*21.)+.4*sin(a*47.));
+  float dark=1.-smoothstep(.49,.507,r);
+  float corona=1.-smoothstep(.011,.078,abs(r-.513+jag*.3));
+  float haze=exp(-abs(r-.526)*9.)*(1.-smoothstep(.83,1.,r));
+  float rim=corona*(.83+.13*cos(a*13.)+.065*sin(a*29.));
+  vec3 tint=mix(vec3(.63,.034,.017),vec3(1.55,.33,.12),rim);
+  tint=mix(tint,vec3(.018,.003,.017),dark);
+  gl_FragColor=vec4(tint,max(dark,.79*haze+.29*rim));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+ }`
+}));}
+function citadelMagma(){
+  const n=128, data=new Uint8Array(n*n*4);
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+    const x=T2*i/n,z=T2*j/n;
+    const a=Math.sin(x*4+3*Math.sin(z*2))+Math.cos(z*3+Math.sin(x*5));
+    const b=Math.sin(z*8+x*3+1.2*a)+.36*Math.sin(z*11-x*7);
+    const f=clamp(.5+.26*a+.24*b),vein=1-smoothstep(.06,.25,Math.abs(a+.18*b));
+    const hot=clamp(f*.33+vein*.83), k=(i+n*j)*4;
+    data[k]=64+191*hot;data[k+1]=9+147*hot*hot;
+    data[k+2]=13+42*hot*hot*hot;data[k+3]=255;
+  }
+  const map=new T.DataTexture(data,n,n);
+  map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(9,9);
+  map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
+  map.colorSpace=T.SRGBColorSpace;map.generateMipmaps=true;map.needsUpdate=true;
+  return new T.Mesh(new T.PlaneGeometry(230,230).rotateX(-PI*.5),new T.MeshBasicMaterial({map,color:0xffd5af}));
+}
 export function createEnvironment(scene,track,quality='high',{distance=0}={}){
   const group=new T.Group();scene.add(group);group.name='Jayden | district';
   const low=quality==='low',high=quality==='high',ahead=low?80:high?120:96;
@@ -392,6 +429,12 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
   }
   const water=new T.Mesh(new T.PlaneGeometry(300,300).rotateX(-PI/2),new T.MeshBasicMaterial({color:0x375b46}));
   group.add(water);
+  const lava=track.level===16?citadelMagma():null, eclipse=lava?citadelSky():null;
+  if(lava){
+    const anchor=track.frame(track.length+50,14);
+    eclipse.position.set(anchor.x,20,anchor.z);eclipse.rotation.y=anchor.yaw;
+    eclipse.renderOrder=-190;group.add(lava,eclipse);
+  }
   const ashCount=low?44:high?236:115,points=new Float32Array(ashCount*3),rng=rand(678);
   for(let j=0;j<points.length;j+=3){points[j]=(rng()-.5)*44;points[j+1]=rng()*12;points[j+2]=(rng()-.5)*44;}
   const flecks=new T.BufferGeometry();flecks.setAttribute('position',new T.BufferAttribute(points,3));
@@ -488,6 +531,7 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       if(rows[i].type==='turn')turns.push(rows[i]);
     }
     for(let d=ds-24;d<=ds+ahead;d+=8){
+      if(s.track.level===16 && d>=s.track.length-24)continue;
       const p=s.track.frame(d),theme=s.track.themeAt(d),near=turns.some(t=>Math.abs(t.d-d)<=16);
       const v=near?-1:(d/8)&(theme===6?31:15);
       const theta=Math.atan((roadHeight(track,d+4)-roadHeight(track,d-4))/8);
@@ -507,6 +551,13 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
       if(race){place(batch('tile-race-'+theme+'-'+v,stat,()=>raceEdges(theme,v,near)).a,p,0,0,0,1,theta,width/8);continue;}
       if(theme===1){gorge.active(d,p,theta,near,0,epoch);continue;}
       place(batch('tile'+theme+'-'+v,stat,()=>tile(theme,v,!low)).a,p);
+    }
+    if(s.track.level===16&&ds+ahead>=s.track.length-30){
+      const p=s.track.frame(s.track.length-19);
+      place(batch('arena-citadel',stat,()=>{
+        const b=new Batch(),e=new Batch(),g=new Batch();
+        chapterB.citadelArena(b,e,g,!low);return [b,e,g];
+      }).a,p);
     }
     for(const corner of turns){
       const p=s.track.frame(corner.d), theme=s.track.themeAt(corner.d);
@@ -529,7 +580,7 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     clock+=dt;track=s.track||track;
     if(rowTrack!==track){
       rowTrack=track;rowCache=new WeakMap();
-      finishRow=Number.isFinite(track.length)?{type:'finish',d:track.length}:null;
+      finishRow=Number.isFinite(track.length)&&track.level!==16?{type:'finish',d:track.length}:null;
     }
     const d=s.distance||0, theme=track.themeAt(d), p=atmos[theme], center=track.sample(d);
     if(lastTrack!==track || Math.floor(d/8)*8!==last)staticScene(s);
@@ -540,6 +591,10 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     mix(fog.color,0);mix(dome.material.uniforms.uLow.value,0);mix(dome.material.uniforms.uHigh.value,1);mix(dome.material.uniforms.uWarm.value,2);
     dome.position.set(center.x,0,center.z);water.position.set(center.x,-1.76,center.z);
     water.visible=theme<=6&&![1,2,5].includes(theme);
+    if(lava){
+      lava.position.set(center.x,-4.7,center.z);
+      lava.material.map.offset.set(center.x*9/230 + (motion ? clock*.008:0),-center.z*9/230);
+    }
     gorge?.step(clock,center,theme);
     if(water.visible) water.material.color.copy(rgb([0,0x2b5349,0x427873,0x677379,0x0c1d29,0xeb5112,0x280e49][a])).lerp(rgb([0,0x2b5349,0x427873,0x677379,0x0c1d29,0xeb5112,0x280e49][b]),t);
     sun.position.set(center.x+5.5,12,center.z+8.5);sun.target.position.set(center.x,0,center.z);
@@ -677,6 +732,10 @@ export function createEnvironment(scene,track,quality='high',{distance=0}={}){
     for(const [theme,[mesh]] of floors)if(theme>=7){mesh.material.map.dispose();mesh.material.dispose();}
     gorge?.dispose();carved.dispose();relics.destroy();
     for(const mesh of [dome,moths,water]){mesh.geometry.dispose();mesh.material.dispose();}
+    if(lava) {
+      lava.material.map.dispose();lava.material.dispose();lava.geometry.dispose();
+      eclipse.material.dispose();eclipse.geometry.dispose();
+    }
     sun.shadow.dispose();weather.dispose();stone.dispose();lit.dispose();
     assets.clear();floors.clear();stat.length=dyn.length=0;rowCache=new WeakMap();finishRow=null;rowTrack=lastTrack=null;
   }

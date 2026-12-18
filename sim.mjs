@@ -3,6 +3,7 @@ import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mj
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
 import {hasPrecisionDeck,precisionSurface} from './precision-render.mjs?v=31';
 
+import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,duelAction,armParry,landStrike,tickDuel} from './citadel-duel.mjs?v=37';
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
 const BOSS_LEVELS=new Set([6,16]);
@@ -57,7 +58,8 @@ class Pursuit {
     s.warning=null;s._warnId=null;s._commit=null;s._chargeTarget=0;
     s.turnDir=0;s._threat=0;s._relief=0;s._rush=0;s._step=0;s._stomp=0;
     s.bossX=-.78;s.bossDistance=s.distance-s.gap;s.bossPace=s.speed;
-    s.events=[];
+    s.events=[];s.bout=null;
+    if(cp?.duel)s._enterCitadel();
     resetEncounters(s,cp?.encounters);
     for(const key of TIMERS)s[key]=0;
     if(cp)for(const r of s.track.rows)if(r.d<=s.distance){r.done=true;if(ITEMS.has(r.type))r.hit=true}
@@ -67,6 +69,8 @@ class Pursuit {
   // Optional counters are confined to the two authored Jayden finales.
   get bossAction(){
     if(this.status!=='running'||!BOSS_LEVELS.has(this.level))return '';
+    if(this.bout)return duelAction(this.bout);
+    if(this.level===CITADEL_LEVEL)return '';
     if(this.warning?.type==='charge'&&!this.warning.committed)return 'parry';
     return this.counter>0?'strike':'';
   }
@@ -87,6 +91,20 @@ class Pursuit {
   input(action){
     const s=this;
     if(s.status!=='running')return false;
+    if(s.bout&&['arrival','rally','victory','defeat'].includes(s.bout.state))return false;
+    if(s.bout&&(action==='strike'||action==='parry')){
+      if(s.bossAction!==action||!hasGround(s)||s.slide>0)return false;
+      if(action==='parry'){
+        if(!armParry(s.bout))return false;
+        s.move='parry';s.moveLeft=.36;s._emit('attackStart',{move:s.move});
+      }else{
+        if(!landStrike(s.bout))return false;
+        s.move='punch';s.moveLeft=.37;s.attackCount++;s._bonus+=250;
+        s._emit('attackHit',{move:'punch',kind:'bossStrike',points:250});
+        if(!s.bout.hp)s._emit('duel-victory');
+      }
+      return true;
+    }
     if(action==='strike'||action==='parry'){
       if(s.bossAction!==action||s.cooldown>0||s.slide>0||s.stumble>0||!hasGround(s))return false;
       const move=action==='parry'?'parry':'punch';
@@ -201,6 +219,7 @@ class Pursuit {
       s.jumpHeight=1.5*4*p*(1-p);
       if(!s.jump)touchdown=clamp(before/(dt*rate),0,1);
     }
+    if(s.bout){s._tickCitadel(dt);return;}
     const pace=s.race?racePace(s.distance,s.raceRuleset):basePace(s.level,s.distance,s.length);
     const speedCap=!s.race?(s.level?19:17):s.raceRuleset===3?26.4:s.raceRuleset===2?24.9:22;
     const goal=Math.min(speedCap,pace*(s.boost?1.20:1))*(s.stumble>0?.70:1)*(s.jam>0?.71:s.banana>0?.86:1);
@@ -267,6 +286,9 @@ class Pursuit {
     // Shared platform footprint: grounding in a gap or off the narrow landing is fatal.
     if(s.status==='running'&&hasGround(s)&&!hasPrecisionDeck(s.track,s.distance,s.x))s._fallPrecision();
     if(s.status!=='running'){s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;return;}
+    if(s.level===CITADEL_LEVEL&&s.distance>=s.length-CITADEL_RUNOUT){
+      s.distance=s.length-CITADEL_RUNOUT;s._enterCitadel();return;
+    }
     if(!s.race)updateEncounters(s);
     s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
     if(s.distance>=s.length){
@@ -275,8 +297,42 @@ class Pursuit {
     }
     s._look();
   }
+  _enterCitadel(){
+    const s=this;
+    s.bout=beginDuel();
+    s._save={duel:true,distance:s.distance,time:s.time,coins:s.coins,hits:s.hits,bonus:s._bonus,
+      score:Math.floor(s.distance*10)+s.coins*25+s._bonus};
+    s.checkpoint=s.distance;s.warning=s.encounter=null;
+    s.speed=s.jump=s.jumpHeight=s.slide=s.stumble=s.turn=s._change=s.lean=s._buffer=s._relief=s._threat=s._rush=0;
+    s._precision=null;s._drop=false;s.lane=s.x=s._origin=0;
+    s.shield=s.boost=s.magnet=s.final=0;
+    s.bossDistance=s.distance+5.5;s.bossX=0;s.bossPace=0;
+    s._emit('duel-start');
+  }
+  _tickCitadel(dt){
+    const s=this,b=s.bout;
+    const e=tickDuel(b,dt,{lane:s.lane,x:s.x,y:s.jumpHeight,sliding:s.slide>.025});
+    if(e==='warn'||e==='echo'||e==='phase'||e==='open')s._emit('duel-'+e,{kind:b.kind,phase:b.phase,parried:b.parried});
+    if(e==='hurt'||e==='defeat'){s.hits++;s.shake=.36;s._emit('duel-hurt');}
+    const charge=b.kind==='charge'&&b.state==='windup'?(1-b.left/b.duration)**5:0;
+    const target=charge>0?2*b.target:0;
+    s.bossX+=(target-s.bossX)*(1-Math.exp(-9*dt));
+    const titan=b.phase===3;
+    const goal=titan?(b.state==='open'?8.2:b.state==='victory'?12.7:13.0-6.4*charge):b.state==='open'?2.25:b.state==='victory'?4.1:5.4-3.35*charge;
+    s.bossDistance+=(s.distance+goal-s.bossDistance)*(1-Math.exp(-6*dt));
+    s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
+    if(e==='lost'){
+      s.endReason='duel-defeat';s.status='caught';s._emit('caught',{kind:'duel'});return;
+    }
+    if(e==='won'){
+      s.distance=s.length;s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
+      s.stars=1+Number(!s.hits&&!s.retried)+Number(s.coins>=s.coinGoal);
+      s.status='won';s._emit('won',{stars:s.stars});return;
+    }
+  }
   _look(){
     const s=this;
+    if(s.bout)return;
     let next=null;
     for(const r of s.track.rows){
       const ahead=r.d-s.distance;

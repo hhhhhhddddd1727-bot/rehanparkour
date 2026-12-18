@@ -1,13 +1,14 @@
 /* Campaign expansion, acts 12–16. Baked scenery, all reusable in the
  * environment renderer's per-variant instance pool. Negative Z is forward;
  * the playable road is |x| <= 4, scenery foundations stay outside of it. */
+import { quad } from './gorge.mjs';
 const PI=Math.PI;
 const palette=[
  [0xc49370,0x587d91,0xffdfa9,0xb56b42,0x8b482a,0x4b2a24,0xf5d296,0x657442,0x9c5839,0x603923],
  [0x51496a,0x151c44,0xff9bda,0x56637d,0x293954,0x1f273e,0x92ffff,0x377383,0x53596d,0x262941],
  [0x322a5d,0x18102d,0x99b5ff,0x61618a,0x443656,0x1e153b,0x86faff,0x5d81a3,0x7f6daa,0x443068],
  [0xc9d9e5,0x648cb0,0xffedb2,0xdfc9ab,0x9a8777,0x5f6377,0xa92c33,0x58795d,0xcec7b5,0x807f7c],
- [0x73615e,0x3a2e48,0xffb796,0x857a83,0x534955,0x312d3a,0xf2bc68,0x705062,0x83828f,0x3f3748],
+ [0xa59aa8,0x363042,0xffbb79,0x867e86,0x544b5c,0x312d3a,0xe2aa72,0x705062,0x86818d,0x443b51],
 ];
 export const expansionAtmosB=Object.fromEntries(palette.map((a,i)=>[i+12,a]));
 const sides=[-1,1];
@@ -162,47 +163,210 @@ function monastery(b,e,g,v,r,full){
    b.box(0,4.67,-2.52,.88,.54,.58,0xb1804e);
  }
 }
-function citadel(b,e,g,v,r,full){
- const ebony=0x3e3a4f,nickel=0x807b87,gold=0xe9b86b;
- for(const s of sides){
-   const x=s*7.7,z=-.18+r()*.24;
-   b.box(s*4.61,-.05,0,1.12,.4,8,0x615668);
-   e.box(s*4.12,.17,0,.035,.045,7.95,0xcebd98);
-   b.box(x,2.25,z,5.54,5.7,8.06,ebony);
-   b.box(x,4.9,z,5.82,.35,8.1,nickel);
-   b.box(x,1.55,z,5.72,.22,8.1,0x5c5665);
-   for(let j=0;j<4;j++){
-     const zz=z-3.05+j*2.02;
-     b.box(s*4.89,2.47,zz,.27,1.7,.83,0x242235);
-     e.box(s*4.72,2.48,zz,.065,.95,.16,0xeab175);
-     b.box(x-s*.98,5.34,zz,1.05,.83,.89,nickel);
-     b.box(x+s*1.0,5.34,zz,1.05,.83,.89,nickel);
-     if(j%2===0)b.box(s*4.87,1.23,zz,.44,3.21,.31,nickel);
-   }
-   if((v+s+16)%4===0){
-      const cx=s*9.4, h=10.4+r()*2.4;
-      b.piece('rod',cx,h*.44,z,5.52,h,5.52,0x555164);
-      b.piece('rod',cx,h*.94,z,6.12,1.02,6.12,nickel);
-      for(let j=0;j<8;j++){
-        const a=PI*j/4; b.box(cx+2.64*Math.sin(a),h*.94+.81,z+2.64*Math.cos(a),.97,1.04,.97,nickel,0,a);
-      }
-      b.piece('cone',cx,h*.98+1.72,z,4.58,3.49,4.58,0x775063,0,PI/4);
-      b.rod(cx,h+4.25,z,.095,2.2,.095,gold);
-      b.box(cx+.54,h+4.89,z,1.12,.79,.087,0x934b58,0,0,-.2);
-   }
+function citadelBastion(b,e,x,z,height,span){
+ const base=0x262631, stone=0x454450, edge=0x8b7b67, bronze=0xb5854c;
+ b.piece('taper',x,-8.5,z,span*1.28,17,span*1.28,base);
+ b.piece('rod',x,height*.48,z,span,height,span,stone);
+ for(const k of [.08,.31,.62,.91]){
+   b.piece('rod',x,k*height,z,span*1.035,.32,span*1.035,k===.91?bronze:base);
  }
- if(v%4===0){
-   // Coat of arms over a high arch, with sandstone crowns and bronze chains.
-   for(const s of sides){
-      pillar(b,s*4.40,-.33,-2.8,.73,5.48,0x686477,0x928a96);
-      b.beam(s*4.46,4.63,-2.8,s*2.28,5.91,-2.8,.49,nickel);
-   }
-   b.box(0,5.93,-2.80,4.91,.45,.77,nickel);
-   b.piece('jewel',0,5.56,-2.36,1.42,1.78,.34,0x975267,0,0,0);
-   e.box(0,5.65,-2.13,.31,.59,.04,gold,0,0,.68);
-   for(let j=0;j<5;j++)b.piece('cone',(j-2)*.29,6.15,-2.13,.21,.36+(j===2?.14:0),.16,gold);
+ b.piece('flare',x,height-.48,z,span*1.20,1.16,span*1.20,edge);
+ for(let j=0;j<8;j++){
+  const a=j*PI/4;
+  b.box(x+Math.cos(a)*span*.49,height+.51,z+Math.sin(a)*span*.49,.96,1.07,1.25,stone,0,-a);
+ }
+ b.piece('cone',x,height+2.14,z,span*.74,4.33,span*.74,base,0,PI/8);
+ b.rod(x,height+4.51,z,.13,2.27,.13,bronze);
+ b.piece('jewel',x,height+5.58,z,.49,1.02,.49,bronze);
+ for(const y of [height*.37,height*.69]){
+   b.box(x,y,z+span*.485,.87,1.86,.15,base);
+   e.box(x,y,z+span*.565,.13,1.15,.015,0xe4a05c);
  }
 }
+function citadelArch(b,e,x,y,z,span,rise,thick,full){
+ const steps=full?15:10, dark=0x39323a, edge=0x8b775f;
+ for(let j=0;j<=steps;j++){
+   const a=j*PI/steps,k=span*.5;
+   const xx=x+k*Math.cos(a),yy=y+rise*Math.sin(a);
+   const chord=Math.hypot(k*Math.sin(a),rise*Math.cos(a))*PI/steps;
+   const angle=Math.atan2(rise*Math.cos(a),-k*Math.sin(a));
+   b.box(xx,yy,z,chord+.075,thick,1.25,j===Math.round(steps/2)?edge:dark,0,0,angle);
+   b.box(xx,yy,z+.67,chord,thick*.23,.16,edge,0,0,angle);
+ }
+}
+function citadelLantern(b,e,x,y,z){
+ b.box(x,y,z,.28,.62,.28,0x382d2c);
+ e.box(x,y+.43,z,.21,.24,.21,0xffb666);
+ b.piece('cone',x,y+.64,z,.39,.24,.39,0x7c624f,0,PI/4);
+}
+function citadelBanner(g,x,y,z,w,h,s=1){
+ // Thick opaque textile panels, inset crest, sculpted asymmetric hem.
+ g.box(x,y,z,w,h,.084,0x672b3e,0,0,.038*s);
+ g.box(x,y+h*.04,z+.049,w*.77,h*.76,.029,0x853a50,0,0,.038*s);
+ g.box(x,y+h*.38,z+.056,w*.94,.091,.028,0xb28a55);
+ g.box(x,y+h*.17,z+.064,w*.37,w*.37,.015,0xd3a374,0,0,PI/4);
+ g.box(x,y-h*.39,z+.057,w*.86,.083,.02,0xb28a55);
+}
+function citadel(b,e,g,v,r,full){
+ const base=0x292833, dark=0x43414c, ash=0x615968, trim=0x9a8369;
+ for(const s of sides){
+   // Deep buttresses give the bridge visible weight, without filling the skyline.
+   b.box(s*4.17,-.235,0,.49,.51,8,base);
+   b.box(s*4.22,.059,0,.43,.126,7.97,trim);
+   b.box(s*5.59,-2.80,0,3.07,5.04,7.99,dark);
+   b.box(s*5.81,-.77,0,3.45,.29,7.98,ash);
+   if(v%2===0){
+     b.piece('taper',s*5.55,-8.92,0,3.06,13.33,4.17,base);
+     b.box(s*4.69,.91,1.85,.81,1.87,.81,dark);
+     b.box(s*4.69,1.89,1.85,.93,.18,.92,trim);
+     citadelLantern(b,e,s*4.69,2.13,1.85);
+   }
+   // The outer fortress rises in alternating layers. Most sections remain
+   // open at track level so the next jump or turn never sits behind a wall.
+   if(v%4===0 || (v%4===2 && s===-1)){
+     const z=(r()-.5)*1.9, x=s*(11+r()*3);
+     citadelBastion(b,e,x,z,12.6+r()*9,4.8+r()*2.1);
+   }else if(v%4===1&&s===1){
+     b.box(s*9.25,2.95,0,3.32,9.97,7.99,dark);
+     b.box(s*9.25,8.05,0,3.62,.31,7.99,ash);
+     b.box(s*7.67,4.23,0,.24,6.28,1.57,base);
+   }
+   if(v%4===1||v%4===3){
+     const x=s*(19+r()*4.8), h=16+r()*11;
+     b.piece('taper',x,-3.9,0,10.9,23,10.2,base,0,.36);
+     b.box(x,1+h*.45,0,6.6,h,5.8,0x4e4857);
+     b.box(x,h-.19,0,7.35,.55,6.42,ash);
+     b.piece('cone',x,h+2.66,0,5.85,5.65,5.85,0x342a3e,0,PI/4);
+   }
+   if(v===2||v===14){
+     const x=s*6.33;
+     b.box(x,3.78,-1.3,2.1,8.03,2.34,dark);
+     b.box(x,8.15,-1.3,2.58,.74,2.79,ash);
+     citadelBanner(g,x,5.36,-.08,1.71,4,s);
+   }
+ }
+ if(v===2||v===14){
+   citadelArch(b,e,0,7.1,-1.3,12.82,4.2,1.04,full);
+   b.piece('jewel',0,11.43,-.45,1.05,1.21,.29,0xbd8a54);
+ }
+}
+function citadelChains(b,x,y,z,s,full){
+ // Sagging link envelopes alternate between the two planes of a real chain.
+ // Each link is an open octagon baked into the existing world mesh.
+ const count=full?11:9;
+ for(let j=0;j<count;j++){
+   const t=j/(count-1),X=x+s*t*8.2,Y=y+3.7*t*t,Z=z+3.9*t;
+   const dY=.902*t, dir=[s/Math.hypot(1,dY),dY/Math.hypot(1,dY),0];
+   const side=j%2?[0,0,1]:[-dir[1],dir[0]*s,0];
+   const a=.56,bend=.28, data=[];
+   for(let k=0;k<8;k++){
+     const t=k*PI/4,h=a*Math.cos(t),w=bend*Math.sin(t);
+     data.push([X+h*dir[0]+w*side[0],Y+h*dir[1]+w*side[1],Z+w*side[2]]);
+   }
+   for(let k=0;k<8;k++){
+     const n=(k+1)%8;
+     b.beam(...data[k],...data[n],.155,k%4===0?0x604552:0x312430,.155);
+   }
+ }
+}
+export function citadelArena(b,e,g,full){
+ const floor=0x38303f, dark=0x26202d, edge=0x736069, metal=0xaf8059;
+ // Zero is the combat plane and arrival is from positive Z. The thinner top
+ // sits at -0.02 m to avoid seams against the road terminating at the portal.
+ // Suspended center platform and two outboard terraces. Real openings
+ // between the plates show magma below the safe x <= 4.13 combat deck.
+ for(const [x,w] of [[0,8.26],[-8.96,4.88],[8.96,4.88]]){
+   b.box(x,-.64,-3.2,w-.09,1.08,28.5,dark);
+   b.box(x,-.095,-3.2,w,.15,28.6,floor);
+ }
+ for(const s of sides){
+   for(const z of [-14.66,9.5])b.box(s*5.34,-.144,z,2.47,.24,1.66,edge);
+   e.box(s*4.121,-.142,-3.2,.062,.054,28.25,0xf06445);
+   e.box(s*6.527,-.16,-3.2,.051,.043,28.28,0xb84241);
+ }
+ // Staggered hand-cut grey limestone and warmer center runner. Flat faces
+ // with weather UVs; no additional materials, instances or draw calls.
+ const paving=[0x51485a,0x584c5a,0x524451,0x625060,0x584658],warm=[0x624751,0x684953,0x70505a,0x5c4450,0x664851];
+ for(let j=0;j<17;j++) {
+   const z=-17.35+j*1.66, z2=z+1.615, shift=.944*(j&1);
+   for(let k=-6;k<=6;k++) {
+     for(const [lo,hi] of [[-11.32,-6.53],[-4.125,4.125],[6.53,11.32]]){
+       const x=Math.max(lo,k*1.89+shift),x2=Math.min(hi,k*1.89+shift+1.838);
+       if(x2-x<=.035)continue;
+       const bank=Math.abs((x+x2)/2)<3.1?warm:paving;
+       const y=-.015;
+       quad(b,[x,y,z],[x,y,z2],[x2,y,z2],[x2,y,z],bank[(j+17+k*33+198)%5]);
+     }
+   }
+ }
+ for(const s of sides){
+   b.beam(s*3.81,-5.2,5.8,s*3.81,-.68,7.5,.79,edge);
+   b.beam(s*3.81,-5.2,-10.6,s*3.81,-.68,-12.3,.79,edge);
+   b.box(s*3.89,-1.13,-3.2,.19,.92,28.08,dark);
+   b.box(s*3.94,-1.68,-3.2,.23,.18,28.08,edge);
+ }
+ for(const side of sides){
+   citadelChains(b,side*3.2,6.98,-17.8,side,full);
+   const x=side*11.17;
+   b.box(x,.08,-3.2,.31,.22,28.4,edge);
+   b.box(side*8.61,-.011,-3.2,.055,.035,27.71,metal);
+   for(const z of [-13.6,-5.75,2.05,9.88]){
+     b.box(x,.91,z,1.02,1.79,1.31,dark);
+     b.box(x,1.865,z,1.21,.18,1.49,edge);
+     citadelLantern(b,e,x,2.14,z);
+   }
+   for(const z of [-17.1,10.6])citadelBastion(b,e,side*13.2,z,z<0?19:15.2,6.59);
+   for(let j=0;j<4;j++){
+     b.box(side*(12.4+j*.92),j*.55-.44,-10.09,1.39,1.04,11.06,edge);
+   }
+   const x2=side*6.92;
+   b.box(x2,4.28,-15.7,2.17,9.08,2.41,dark);
+   b.box(x2,8.91,-15.7,2.77,.65,2.96,edge);
+   citadelBanner(g,x2,6.25,-14.46,1.61,4.18,side);
+ }
+ // Sunken medallion reads clearly beneath the fight's warning overlays.
+ const n=full?30:20;
+ for(let j=0;j<n;j++){
+   const a=2*PI*j/n, x=3.62*Math.sin(a), z=5.7*Math.cos(a);
+   b.box(x,-.01,z,1.14,.022,.079,j%5?metal:0xe7c390,0,a,0);
+ }
+ b.box(0,-.012,0,1.47,.050,1.47,0x977865,0,PI/4);
+ citadelArch(b,e,0,8.4,-15.7,14,5.28,1.21,full);
+ for(let j=0;j<4;j++)b.box(0,.01+j*.25,-15.16-j*.41,7.24-j*.81,.25,2.11,edge);
+ b.box(0,1.11,-17.01,3.26,.63,2.43,edge);
+ b.box(0,1.56,-16.99,2.63,.32,1.86,0x564553);
+ b.box(0,2.47,-17.85,2.1,2.59,.39,0x4f3446);
+ b.box(0,2.55,-17.61,1.64,2.36,.22,0x76374a);
+ b.box(0,3.47,-17.59,1.81,.17,.25,metal);
+ b.piece('jewel',0,4.03,-17.63,1.4,1.23,.35,metal);
+ for(const side of sides){
+   const x=side*1.15;
+   b.box(x,2.48,-17.45,.22,2.78,.44,edge);
+   b.piece('cone',x,3.94,-17.45,.43,.53,.43,metal,0,PI/4);
+   b.box(x,1.96,-16.54,.44,.25,1.72,edge);
+   b.box(x,1.67,-15.92,.19,.43,.21,metal);
+ }
+ // Terrace of smaller towers and iron-fret windows beyond the open court.
+ // The low roofline fills the portrait focal area without occluding the fight.
+ b.box(0,.02,-24.43,19.23,11.15,8.46,dark);
+ b.box(0,5.72,-22.36,17.38,.38,4.89,edge);
+ for(const side of sides){
+   const x=side*5.65;
+   b.box(x,4.27,-22.95,3.55,8.77,3.9,0x4e4357);
+   b.box(x,7.09,-22.76,3.83,.31,4.2,edge);
+   b.piece('cone',x,10.38,-22.72,3.63,3.20,3.63,dark,0,PI/4);
+   b.box(x,4.91,-20.78,.80,2.82,.18,0x2b2333);
+   e.box(x,4.82,-20.676,.15,1.91,.048,0xe2a95f);
+   citadelLantern(b,e,side*3.94,1.42,-18.12);
+ }
+ b.box(0,6.67,-23.21,5.01,4.65,5.85,0x615368);
+ b.box(0,9.06,-23.07,5.58,.33,6.22,edge);
+ b.piece('cone',0,11.04,-23.06,5.01,3.74,5.01,dark,0,PI/4);
+ b.piece('jewel',0,13.26,-23.05,.71,1.21,.71,metal);
+ b.box(0,5.92,-20.22,.91,2.86,.18,dark);
+ for(let i=-1;i<=1;i++)e.box(i*.18,5.74,-20.10,.047,1.43,.043,0xe4ac60);
+}
+
 export function expansionB(theme,b,e,g,v,full,rng){
  const draw=[canyon,roofs,cavern,monastery,citadel][theme-12];
  if(!draw)return false;
@@ -251,12 +415,13 @@ export function expansionCornerB(theme,b,e,g,dir,full,rng){
     return true;
   }
   if(theme===16){
-    b.piece('rod',x,4.5,z,5.63,9.25,5.63,0x555164);
-    b.piece('rod',x,8.95,z,6.73,.85,6.73,0x8a808b);
-    for(let j=0;j<9;j++){const a=2*PI*j/9;b.box(x+2.83*Math.sin(a),9.67,z+2.83*Math.cos(a),1.05,1.25,.92,0x8a808b,0,a);}
-    b.piece('cone',x,10.51,z,5.1,3.65,5.1,0x775063,0,PI/4);
-    e.box(x+.19,5.56,z+2.76,.28,1.69,.077,0xffbc6c);
-    e.box(x+dir*2.77,5.56,z+.31,.077,1.69,.28,0xffbc6c);
+    // Dominant keep at the inner angle. Stepped silhouette visible before turning.
+    b.piece('taper',x,-10.5,z,9.9,20,8.22,0x343041,0,.36);
+    citadelBastion(b,e,x-dir*1.36,z-1.36,19.8,6.3);
+    b.box(x-dir*7.55,2.37,z-5.35,10.4,8.46,4.6,0x4c4559);
+    b.box(x-dir*7.51,6.77,z-5.35,10.5,.48,4.78,0x786a6f);
+    citadelBastion(b,e,x-dir*9.82,z-6.1,12.05,4.72);
+    citadelBanner(g,x-.61,8.3,z+1.76,1.34,3.83,dir);
     return true;
   }
   return false;

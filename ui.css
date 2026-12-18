@@ -532,3 +532,34 @@
  .stage-loading-memory img{height:min(34vh,320px)}
 }
 @media(max-height:500px)and(orientation:landscape){.stage-loading-memory img{height:46vh}}
+
+/* Finale HUD: compact and readable without obscuring the characters. */
+#duel {position:absolute;left:50%;top:max(84px,calc(env(safe-area-inset-top) + 73px));width:min(400px,calc(100% - 40px));transform:translateX(-50%);box-sizing:border-box;padding:9px 13px 10px;background:#151b26ef;border:1px solid #a58355;border-radius:8px;color:#fff1d3;pointer-events:none}
+#duel[hidden],#pursuit[hidden]{display:none}
+.duel-top{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;letter-spacing:.08em}
+#duel-life{color:#ff9578;word-spacing:2px}
+.duel-track,.duel-timing{height:6px;background:#443a3f;margin:3px 0 5px;border-radius:3px;overflow:hidden}
+.duel-timing{height:3px;margin:3px 0 0}
+.duel-track i,.duel-timing i{height:100%;display:block;background:#d67460;transform-origin:left;transition:width .1s linear}
+.duel-timing i{background:#d4b278}
+#duel-cue{margin-top:4px;text-align:center;font-size:14px;font-weight:750}
+#duel[data-hot=true] #duel-cue{color:#ffcc74}
+#duel[data-state=open] #duel-cue{color:#aaf2b2}
+
+#duel{width:min(610px,calc(100% - 32px));border-color:#a96256}
+.duel-track{position:relative;height:13px;background:#350f1b}
+.duel-track i{background:linear-gradient(90deg,#a5243a,#ef574d)}
+#duel-hp{position:absolute;inset:0;text-align:center;line-height:13px;font-size:11px;color:#fff}
+#duel[data-phase="3"]{background:#290f1bed;border-color:#f87759}
+
+/* Keep the phase bar out of Jayden's face; the timing cue sits below the action. */
+#duel{top:max(13px,env(safe-area-inset-top));width:min(580px,calc(100% - 270px));padding:8px 12px 6px}
+#duel-cue{position:fixed;box-sizing:border-box;left:50%;bottom:104px;transform:translateX(-50%);width:min(450px,calc(100vw - 28px));margin:0;padding:8px 12px 10px;border-radius:8px;border:1px solid #ad6b58;background:#1f1323ee}
+.duel-timing{position:fixed;left:50%;bottom:103px;transform:translateX(-50%);width:min(405px,calc(100vw - 56px));margin:0}
+#hud:has(#duel:not([hidden])) .course-hud{visibility:hidden}
+#hud .combat-pad[data-window="wait"] button{opacity:.68}
+@media(max-width:650px){#duel{top:max(63px,calc(env(safe-area-inset-top) + 55px));width:min(400px,calc(100% - 36px))}
+ #duel-cue{bottom:max(138px,calc(env(safe-area-inset-bottom) + 125px))}
+ .duel-timing{bottom:max(137px,calc(env(safe-area-inset-bottom) + 124px))}}
+
+#duel{left:0;right:0;margin-inline:auto;transform:none}

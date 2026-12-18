@@ -1,7 +1,7 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
-import {createSim} from './sim.mjs?v=31';
-import {createUI} from './ui.mjs?v=30';
+import {createSim} from './sim.mjs?v=37';
+import {createUI} from './ui.mjs?v=37';
 import {createRace} from './race.mjs?v=27';
 import {createTnt} from './tnt.mjs?v=29';
 import {createRaceFX} from './race-fx.mjs';
@@ -179,7 +179,7 @@ const race=createRace({openTnt:openTntLobby,lang:()=>ui.settings.lang,menu,rules
 });
 if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
   screen,opening,race:race.active?{active:true,outcome:race.outcome,mode:race.mode,skin:raceSkin,runnerViews:view?.rivalCount??0,rivalModels:view?.rivalDebug?.()??[]}:null,stream:view?.streamStats?.(),encounter:state.encounter?.kind,status:state.status,endReason:state.endReason, level:state.level, lane:state.lane, distance:state.distance, coins:state.coins,
-  score:state.score, raceDifficulty:state.track?.difficultyAt?.(state.distance)??null, bossAction:state.bossAction, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
+  score:state.score, raceDifficulty:state.track?.difficultyAt?.(state.distance)??null, bossAction:state.bossAction,bout:state.bout?{...state.bout}:null, attacks:state.attackCount, move:state.move, cooldown:state.cooldown, hits:state.hits, time:state.time, gap:state.gap, shield:state.shield, boost:state.boost,
   magnet:state.magnet, warning:state.warning?{...state.warning,lanes:state.warning.lanes?.slice()}:null, checkpoint:state.checkpoint,
   length:state.length, speed:state.speed, theme:state.theme, stars:state.stars, endTime:state.endTime,
   x:state.x, spin:state.spin, jumpHeight:state.jumpHeight??state.y, slide:state.slide??state.sliding,
@@ -263,7 +263,7 @@ let runnerBoot;
 function bootRunner(){
   return runnerBoot??=(async()=>{
     try{
-      const {createView}=await import('./scene.mjs?v=30');
+      const {createView}=await import('./scene.mjs?v=37');
       view=await createView(canvas,ui.settings.quality);
       view.setMotion?.(ui.settings.motion);view.setSkin(ui.equipped);
       if(!qa&&view.assetsReady){

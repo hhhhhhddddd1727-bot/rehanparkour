@@ -3,7 +3,7 @@ import { hasPrecisionDeck } from './precision-render.mjs?v=26';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as cloneRig} from 'three/addons/utils/SkeletonUtils.js';
-import {createEnvironment} from './environment.mjs?v=precision26';
+import {createEnvironment} from './environment.mjs?v=citadel37';
 import {roadHeight} from './grade.mjs';
 import {skinById} from './skins.mjs';
 import {createVictoryCG} from './victory-cg.mjs?v=22';
@@ -138,7 +138,7 @@ const weather=[
   [0x51496a,0x151c44,0xff9bda,0xbbaefe,0xadcaff,0xbf599d,0x95ffff,2.55,1.48,0.85,1,0.12],
   [0x3c3965,0x211a39,0x8c9dee,0xc4d6ff,0xc3d2ff,0x6572be,0x87f9ff,2.18,1.48,0.96,0.81,0],
   [0xc6d7e1,0x6698bc,0xffedb2,0xffefc5,0xe6f5ff,0xc9bea7,0xffffff,3.4,1.62,0.57,1,1],
-  [0x77645f,0x3b3249,0xffb796,0xffc89d,0xcec3d9,0xa16f79,0xffecbc,3,1.58,0.81,0.92,0.5]
+  [0x58213b,0x23102e,0xff844e,0xff947e,0xbba5d0,0xbd4639,0xff9c88,2.68,1.46,.82,1.02,.35]
 ].map(row=>row&&row.map((v,i)=>i<7?new THREE.Color(v):v));
 function relight(rig,track,s,y,time){
   if(!rig)return;
@@ -384,6 +384,60 @@ export async function createView(canvas,quality='high'){
   world.background=new THREE.Color(0x213134);
   const fill=new THREE.PointLight(0xffede2,6.2,10,1.8);world.add(fill);
   const trail=new Trail(world);
+  // Four reusable floor meshes, never present on the normal route.
+  const duelFX=new THREE.Group();duelFX.visible=false;world.add(duelFX);
+  const pulse=new THREE.Mesh(new THREE.CylinderGeometry(.045,.14,1,8,1,true),new THREE.MeshBasicMaterial({color:0xffffbb,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+  const pulseDirection=vec(),pulseUp=new THREE.Vector3(0,1,0),pulseStart=vec(),pulseEnd=vec();
+  pulse.visible=false;duelFX.add(pulse);
+  const flare=(geometry,color,opacity)=>{
+    const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+      color,opacity,transparent:true,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2
+    }));
+    mesh.rotation.x=-PI/2;duelFX.add(mesh);return mesh;
+  };
+  const duelWave=flare(new THREE.RingGeometry(.90,1,56),0xfcb85e,.8),
+    strikeLane=flare(new THREE.PlaneGeometry(1.73,8.7),0xff6646,.32),
+    sweepLine=flare(new THREE.PlaneGeometry(6.4,1.25),0xfd8964,.54),
+    openingRing=flare(new THREE.RingGeometry(.8,1,42),0x98edb7,.82);
+  function renderDuelFX(s,axis){
+    const duel=s.bout,f=1-sat(duel.left/duel.duration);
+    duelFX.visible=true;
+    pulse.visible=duel.strike&&duel.flash>0&&duel.phase===3;
+    if(pulse.visible){
+      pulseStart.copy(a);pulseStart.y+=1.13;pulseEnd.copy(b);pulseEnd.y+=3.8;
+      pulseDirection.subVectors(pulseEnd,pulseStart);
+      const travel=sat((.33-duel.flash)/.19), length=pulseDirection.length();
+      pulseDirection.normalize();pulse.quaternion.setFromUnitVectors(pulseUp,pulseDirection);
+      pulse.scale.set(1+.75*travel,Math.min(length,1.45+4*travel),1+.75*travel);
+      pulse.position.copy(pulseStart).addScaledVector(pulseDirection,travel*length);
+      pulse.material.opacity=Math.min(1,duel.flash*8);
+    }
+    const wind=duel.state==='windup';
+    duelWave.visible=wind&&(duel.kind==='slam'||duel.kind==='volley');
+    strikeLane.visible=wind&&duel.kind==='charge';
+    sweepLine.visible=wind&&duel.kind==='sweep';
+    openingRing.visible=duel.state==='open'||duel.state==='victory';
+    if(duelWave.visible){
+      const radius=1.2+5.8*f*f;
+      place(duelWave.position,axis,0,.045,-5.45);duelWave.scale.set(radius,radius,1);
+      duelWave.material.opacity=.58+.35*f;
+    }
+    if(strikeLane.visible){
+      place(strikeLane.position,axis,2*duel.target,.043,-2.7);
+      strikeLane.rotation.set(-PI/2,0,axis.yaw,'YXZ');
+      strikeLane.material.color.set(duel.parried?0x96e8aa:0xff6840);
+      strikeLane.material.opacity=.16+.47*f;
+    }
+    if(sweepLine.visible){
+      place(sweepLine.position,axis,0,.048,mix(-5.4,.20,f*f));
+      sweepLine.rotation.set(-PI/2,0,axis.yaw,'YXZ');sweepLine.material.opacity=.25+.55*f;
+    }
+    if(openingRing.visible){
+      const scale=duel.state==='open'?1.05+.11*sin(8*f):1.1+2.5*f;
+      openingRing.position.set(b.x,axis.y+.045,b.z);openingRing.scale.set(scale,scale,1);
+      openingRing.material.opacity=duel.state==='open'?.84:.85*(1-f);
+    }
+  }
   let env=null,envSlot=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
   let prepareEpoch=0,victoryCG=null;
   let heading=0,focusX=0,life=true,open=false,tension=0,roll=0,ripple=0;
@@ -930,7 +984,8 @@ export async function createView(canvas,quality='high'){
       }
       if(!ready)return;
       const end=!menu&&s.status==='caught';
-      const next=menu?'menu':end?'end':'race';
+      const next=menu?'menu':s.bout?'duel':end?'end':'race';
+      duelFX.visible=false;
       const switched=fresh||next!==mode;mode=next;if(switched)raceBossVisible=false;
       env.update(s,dt,motion);
       const p1=actors.rehan,p2=actors.jayden;
@@ -942,7 +997,7 @@ export async function createView(canvas,quality='high'){
       const portrait=aspect<1.04, reduced=motion?1:0;
       const at=onGrade(track,s.distance,s.x),bt=onGrade(track,s.bossDistance,s.bossX);
       relight(env.lighting,track,s,at.y,time);
-      if(p2)p2.coverage.value=1;
+      if(p2){p2.coverage.value=1;if(!s.bout||menu)p2.root.scale.setScalar(1);}
       let ya=at.yaw,yb=bt.yaw,tiltA=0,tiltB=0,groundA=at.y,groundB=bt.y,lift=s.jumpHeight;
       let fov=portrait?62:53, offsetX=0,offsetY=0;
       if(menu){
@@ -975,6 +1030,38 @@ export async function createView(canvas,quality='high'){
         }
         p1?.pose('Idle',dt);
         if(menuBoss&&!crouch)p2?.pose('Idle',dt);
+      } else if(s.bout){
+        const duel=s.bout,c=onGrade(track,s.length-19,0),q=1-sat(duel.left/duel.duration);
+        const win=duel.state==='victory',down=duel.state==='defeat';
+        const titan=duel.phase===3?(duel.state==='rally'?smooth(q):1):0;
+        const punch=s.move==='punch'&&s.moveLeft>0;
+        const parry=s.move==='parry'&&s.moveLeft>0;
+        const effort=punch?sin(PI*sat(s.moveLeft/.37)):0;
+        place(a,c,s.x,lift,-.98*effort);
+        place(b,bt,0,win?(-.32-3.4*titan)*smooth(q):0,0);
+        ya=c.yaw+.16*s.lean+(punch?.25*effort:0);yb=c.yaw+PI-.10*s.bossX;
+        tiltA=s.lean*-.12+(parry?.10:0)-(down?.38*smooth(q):0);tiltB=win?.38*smooth(q):0;
+        const action=down?'Fall':win&&q>.52?'Jump':s.jump>0?'Jump':s.slide>0?'Slide':
+          punch||parry?'Turn':Math.abs(s.lean)>.16?'Run':'Idle';
+        if(win&&q>.52)a.y+=.40*sin(PI*sat((q-.52)/.48));
+        p1?.pose(action,dt,action==='Turn'?.35:action==='Jump'?.84:action==='Slide'?.69:.0,1.0);
+        if(p2){
+          p2.coverage.value=1;p2.root.visible=true;p2.root.scale.setScalar(1+2.65*titan);
+          const attacks=duel.state==='windup'&&(duel.kind==='charge'?'Charge':duel.kind==='sweep'?'Roar':'Slam');
+          let clip=win?'Fall':duel.state==='rally'||duel.state==='arrival'?'Roar':
+            duel.state==='recoil'&&duel.strike?'Stumble':attacks||'Idle';
+          if(!p2.actions[clip])clip=win||duel.strike?'Idle':attacks||'Idle';
+          p2.pose(clip,dt,duel.state==='windup'&&clip!=='Charge'?duel.duration:0);
+        }
+        const entry=duel.state==='arrival'?(1-smooth(q))*reduced:0;
+        const outro=win?smooth(q)*reduced:0;
+        const dx=(portrait?1.28:2.7)+1.24*entry+outro*1.4-.83*titan;
+        const impact=reduced*duel.flash*.14;
+        place(cameraPos,c,dx+s.x*(portrait?.47:.16)+impact*sin(time*78),portrait?3.05:3.16, (portrait?5.24:4.93)+entry*1.85-outro*2.1+.35*titan);
+        place(focus,c,s.x*.20,1.3+.27*entry+1.9*titan,-2.9-2.1*titan);
+        fov=(portrait?63:55)+4*titan;
+        groundA=c.y;groundB=bt.y;
+        renderDuelFX(s,c);
       } else if(end&&s.endReason==='precision-fall'){
         const t=s.endTime;
         lift=s.jumpHeight-Math.min(12,10*t*t);
@@ -1127,6 +1214,7 @@ export async function createView(canvas,quality='high'){
       // The race and every other district keep their existing lighting parameters.
       if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
       fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
+      fill.color.set(!menu&&s.bout?.phase===3?0xff7354:0xffede2);
       trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
       const runnerGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.distance,s.x||0);
       const chaserGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.bossDistance,s.bossX||0);
@@ -1135,6 +1223,7 @@ export async function createView(canvas,quality='high'){
       trail.dust.visible&&=runnerGround;
       trail.shadows[1].visible=chaserGround&&(!menu||menuBoss&&!!(crouch||p2));
       trail.bossAura.visible&&=chaserGround;
+      if(s.bout){trail.dust.visible=false;trail.bossAura.visible=false;trail.bossBubble.visible=false;}
       for(const mesh of [trail.shadows[0],trail.aura])alignShadow(mesh,track,menu?4:s.distance,at.yaw);
       for(const mesh of [trail.shadows[1],trail.bossAura])alignShadow(mesh,track,menu?4:s.bossDistance,bt.yaw);
       if(p2&&p2.coverage.value<.35)trail.bossBubble.visible=trail.bossAura.visible=false;
@@ -1183,7 +1272,7 @@ export async function createView(canvas,quality='high'){
     },
     dispose(){
       if(!life)return;
-      life=false;prepareEpoch++;leaveHome(true);unmountEnvironment();view.clearRivals();trail.dispose();victoryCG?.dispose();lineGeo.dispose();lineMat.dispose();
+      life=false;prepareEpoch++;leaveHome(true);unmountEnvironment();view.clearRivals();trail.dispose();release(duelFX);victoryCG?.dispose();lineGeo.dispose();lineMat.dispose();
       for(const cast of new Set([...Object.values(actors),...runners.values()]))cast.dispose(true);
       runners.clear();pending.clear();
       renderer.dispose();
