@@ -1,7 +1,7 @@
 // Frame-rate independent, deterministic pursuit. Rendering never decides a hit.
 import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mjs';
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
-import {hasPrecisionDeck} from './precision-render.mjs?v=26';
+import {hasPrecisionDeck,precisionSurface} from './precision-render.mjs?v=31';
 
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
@@ -52,7 +52,7 @@ class Pursuit {
     s.speed=s.race?racePace(s.distance,s.raceRuleset):basePace(s.level,s.distance,s.length);
     s.gap=cp?5.6:BOSS_LEVELS.has(s.level)?3.75:4.25;
     s.lane=s.race?s.track.lanes[s.spawn]:0;s.x=s.lane*2;s._origin=s.x;s._change=0;s.lean=0;
-    s.jump=0;s.jumpHeight=0;s._drop=false;s._buffer=0;s.spin=0;s._precision=null;
+    s.jump=0;s.jumpHeight=0;s._drop=false;s._buffer=0;s.spin=0;s._precision=null;s._clearedPrecision=new Set();
     s.move=null;s.moveLeft=0;s.cooldown=0;s.attackCount=0;
     s.warning=null;s._warnId=null;s._commit=null;s._chargeTarget=0;
     s.turnDir=0;s._threat=0;s._relief=0;s._rush=0;s._step=0;s._stomp=0;
@@ -112,7 +112,7 @@ class Pursuit {
       if(lane===s.lane)return false;
       s._origin=s.x;s._change=LANE*Math.max(.55,Math.abs(lane*2-s.x)/2);
       s._duration=s._change;s.lane=lane;
-      if(s._precision?.ok&&s.jump>0&&dir===s._precision.course.dir&&!s._precision.shifted){s._precision.shifted=true;s._precision.spinAt=s.time;}
+      if(s._precision&&s.jump>0&&dir===s._precision.course.dir&&!s._precision.shifted){s._precision.shifted=true;s._precision.spinAt=s.time;}
       s._emit('lane',{dir});return true;
     }
     if(action==='jump'){
@@ -184,6 +184,7 @@ class Pursuit {
     s.moveLeft=Math.max(0,s.moveLeft-dt);s.cooldown=Math.max(0,s.cooldown-dt);
     if(!s.moveLeft)s.move=null;
     for(const k of TIMERS)if(s[k]>0)s[k]=Math.max(0,s[k]-dt);
+    const oldX=s.x,oldDistance=s.distance;
     if(s._change>0){
       s._change=Math.max(0,s._change-dt);
       const t=1-s._change/s._duration;
@@ -191,15 +192,14 @@ class Pursuit {
       s.lean=Math.sign(2*s.lane-s._origin)*Math.sin(Math.PI*t);
     } else s.lean=0;
     s._buffer=Math.max(0,s._buffer-dt);
+    let touchdown=null;
     if(s.jump>0){
-      s.jump=Math.max(0,s.jump-dt*(s._drop?7:1));
+      const rate=s._drop?7:1, before=s.jump;
+      s.jump=Math.max(0,before-dt*rate);
+      if(s.jump<1e-9)s.jump=0;
       const p=s.jump/JUMP;
       s.jumpHeight=1.5*4*p*(1-p);
-      if(!s.jump){
-        if(!hasPrecisionDeck(s.track,s.distance,s.x)){s._fallPrecision();return;}
-        if(s._drop){s._drop=false;s.input('slide')}
-        else if(s._buffer>0)s.input('jump');
-      }
+      if(!s.jump)touchdown=clamp(before/(dt*rate),0,1);
     }
     const pace=s.race?racePace(s.distance,s.raceRuleset):basePace(s.level,s.distance,s.length);
     const speedCap=!s.race?(s.level?19:17):s.raceRuleset===3?26.4:s.raceRuleset===2?24.9:22;
@@ -209,6 +209,24 @@ class Pursuit {
     s.distance=Math.min(s.length,s.distance+stride);
     s.track.ensure(s.distance);
     s.theme=s.track.themeAt(s.distance);
+    // A jump clears an edge while airborne. Judge the footprint at actual
+    // touchdown, not the frame before it or a marker crossed in midair.
+    if(touchdown!==null){
+      const d=oldDistance+(s.distance-oldDistance)*touchdown;
+      const x=oldX+(s.x-oldX)*touchdown;
+      const surface=precisionSurface(s.track,d,x);
+      if(!surface){s.distance=d;s._fallPrecision();return;}
+      const p=surface==='landing'
+        ?s.track.precision.find(course=>d>=course.end&&d<course.center+12)
+        :s._precision?.linedUp?s._precision.course:null;
+      if(p&&!s._clearedPrecision.has(p)){
+        s._clearedPrecision.add(p);
+        s._clear('precision',Math.abs(x-2*p.to)>.28);
+      }
+      s._precision=null;s.spin=0;
+      if(s._drop){s._drop=false;s.input('slide')}
+      else if(s._buffer>0)s.input('jump');
+    }
     const prevBoss=s.bossDistance;
     // P1 and P2 sample the same travelled curve at DIFFERENT arclengths. P2
     // runs through corners and catches up rather than teleporting behind P1.
@@ -243,6 +261,9 @@ class Pursuit {
       if(r.d>s.distance+1e-8)break;
       if(!r.done){r.done=true;s._cross(r);if(s.status!=='running')break;}
     }
+    // Preserve credit for clearing the platform to the safe runoff. Only
+    // record alignment here; award the clear after a supported touchdown.
+    if(s._precision&&s.jump>0&&precisionSurface(s.track,s.distance,s.x)==='landing')s._precision.linedUp=true;
     // Shared platform footprint: grounding in a gap or off the narrow landing is fatal.
     if(s.status==='running'&&hasGround(s)&&!hasPrecisionDeck(s.track,s.distance,s.x))s._fallPrecision();
     if(s.status!=='running'){s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;return;}
@@ -309,18 +330,13 @@ class Pursuit {
   _cross(r){
     const s=this,t=r.type;
     if(t==='precision'){
-      const p=r.precision,ok=s.jumpHeight>.07&&Math.abs(s.x-2*p.from)<.76;
-      s._precision={course:p,ok,shifted:!p.dir,spinAt:0};
-      if(!ok)s._fallPrecision();
+      // This row controls the aerial spin cue only. The road footprint,
+      // not a marker or a target lane flag, decides a fall.
+      const p=r.precision;
+      if(!hasGround(s))s._precision={course:p,shifted:!p.dir,spinAt:0};
       return;
     }
-    if(t==='precisionLand'){
-      const p=r.precision,a=s._precision;
-      const landed=a?.ok&&a.shifted&&s.jumpHeight>.07&&Math.abs(s.x-2*p.to)<=p.width/2-.23;
-      if(landed)s._clear('precision',Math.abs(s.x-2*p.to)>.28);
-      else s._fallPrecision();
-      s._precision=null;s.spin=0;return;
-    }
+    if(t==='precisionLand')return;
     if(t==='raceGem'){
       if(s.jumpHeight>.64&&occupied(r,s.x,.99)){
         r.hit=true;s.glint=.24;s._emit('race-air-gem',{id:r.id});

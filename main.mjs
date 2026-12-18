@@ -1,6 +1,6 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
-import {createSim} from './sim.mjs?v=30';
+import {createSim} from './sim.mjs?v=31';
 import {createUI} from './ui.mjs?v=30';
 import {createRace} from './race.mjs?v=27';
 import {createTnt} from './tnt.mjs?v=29';
