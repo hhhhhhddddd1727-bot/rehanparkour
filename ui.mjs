@@ -1,8 +1,8 @@
-import {DUEL_HP,RUNNER_HP} from './citadel-duel.mjs?v=39';
+import {DUEL_HP,RUNNER_HP} from './citadel-duel.mjs?v=40';
 import {bossTouchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs?v=swipe24';
 import {createWallet,skins,skinById} from './skins.mjs';
 import {LEVELS} from './levels.mjs';
-import {createAudio} from './audio.mjs?v=39';
+import {createAudio} from './audio.mjs?v=40';
 
 const SAVE='syh.runner.v1', pad=n=>String(n).padStart(2,'0');
 const integer=v=>Number.isFinite(v)?Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(v))):0;
@@ -570,12 +570,12 @@ export function createUI(callbacks){
       rest:t('下次踩上发光的封印','Next time, step onto the glowing seal'),
       seal:t('踩上封印：','STEP ON SEAL: ')+spot,
     };
-    const danger=b.kind==='charge'?t('冲撞：离开红色跑道','Charge: leave the red lane'):
-      b.kind==='sweep'?(hot?t('现在下滑！','SLIDE NOW!'):t('横扫：准备下滑','Sweep: get ready to slide')):
-      hot?t('现在跳！','JUMP NOW!'):b.kind==='volley'?
-        (b.follow?t('第二道冲击波即将来袭','Second shockwave coming'):t('双重冲击波：跳两次','Double shockwave: jump twice')):
-        t('重击：准备跳跃','Slam: get ready to jump');
-    updateText(el['duel-cue'],b.state==='windup'?danger:cues[b.state]||'');
+    const danger=b.kind==='charge'?t('冲撞：离开红色跑道','CHARGE · Leave the red lane'):
+      b.kind==='sweep'?(hot?t('现在下滑！','SLIDE NOW!'):t('横扫：准备下滑','SWEEP · Get ready to slide')):
+      hot?t('现在跳！','JUMP NOW!'):t('重击：准备跳跃','SLAM · Get ready to jump');
+    const chain=b.comboSize>1?' · '+(b.combo+1)+'/'+b.comboSize:'';
+    updateText(el['duel-cue'],b.state==='windup'?danger+chain:
+      b.state==='link'?t('连招尚未结束','Combo continues')+chain:cues[b.state]||'');
     el['duel-clock'].style.width=pct(b.left/b.duration);
   }
   function hud(s){

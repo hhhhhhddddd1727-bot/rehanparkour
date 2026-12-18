@@ -1,3 +1,4 @@
+import {bossChoreography} from './citadel-motion.mjs?v=40';
 import { hasPrecisionDeck } from './precision-render.mjs?v=26';
 // View-only adapter. All collisions, warnings and pursuit distance live in sim.
 import * as THREE from 'three';
@@ -270,11 +271,18 @@ class Cast {
     if(!skins||!this.actions.Run||!this.actions.Idle){
       throw new Error(name+' GLB requires a skinned mesh and Idle/Run clips. Found '+skins+' skins; '+gltf.animations.map(c=>c.name).join(', '));
     }
-    if(name==='jayden')this.coverage=sightline(this.model);
+    if(name==='jayden'){
+      this.coverage=sightline(this.model);
+      this.duelChest=this.model.getObjectByName('Chest');
+      this.duelTwist=0;
+    }
     if(name==='rehan')this.applySkin=jacket(this.model);
     this.skins=skins;world.add(this.root);
   }
   pose(request,dt,seconds=0,rate=1){
+    if(this.duelTwist&&this.duelChest){
+      this.duelChest.rotateY(-this.duelTwist);this.duelTwist=0;
+    }
     const key=this.actions[request]?request:(request==='Capture'?'Idle':'Run');
     const next=this.actions[key];
     if(this.active!==next){
@@ -290,7 +298,21 @@ class Cast {
     next.timeScale=seconds?next.getClip().duration/seconds:rate;
     this.mixer.update(dt);
   }
+  poseDuel(p,dt){
+    const key=this.actions[p.clip]?p.clip:'Idle';
+    this.pose(key,dt,0,p.sample===null?1.17:0);
+    if(p.sample!==null){
+      this.active.time=p.sample*this.active.getClip().duration;
+      this.mixer.update(0);
+    }
+    if(this.duelChest&&p.twist){
+      this.duelChest.rotateY(p.twist);
+      this.duelTwist=p.twist;
+    }
+  }
   reset(){
+    if(this.duelTwist&&this.duelChest)this.duelChest.rotateY(-this.duelTwist);
+    this.duelTwist=0;
     this.mixer.stopAllAction();this.current='';this.active=null;this.offscreenTime=0;
   }
   dispose(closeImages=false){
@@ -415,7 +437,7 @@ export async function createView(canvas,quality='high'){
     const seal=d.state==='seal',release=d.seal!==null&&d.flash>0&&(d.state==='burst'||d.state==='victory');
     const flare=d.state==='rally'||d.state==='arrival', warm=d.phase===3?0xff497a:0xff8652;
     duelFX.visible=true;
-    telegraph.visible=wind&&(d.kind==='slam'||d.kind==='volley');
+    telegraph.visible=wind&&(d.kind==='slam');
     if(telegraph.visible){
       const radius=.7+4.6*f*f;
       place(telegraph.position,c,0,.054,-4.5);telegraph.scale.set(radius,radius,1);
@@ -446,7 +468,7 @@ export async function createView(canvas,quality='high'){
       bolt.position.copy(boltA).lerp(boltB,.5);bolt.quaternion.setFromUnitVectors(up,boltDir.normalize());
       bolt.scale.set(1+d.flash,length,1+d.flash);bolt.material.opacity=sat(d.flash*2.6);
     }
-    const shock=wave&&(d.kind==='slam'||d.kind==='volley');
+    const shock=wave&&d.impactKind==='slam';
     impactWave.visible=outerWave.visible=shock||release;
     if(shock||release){
       const t=1-(release?d.flash/.51:d.impact/.60);
@@ -465,9 +487,9 @@ export async function createView(canvas,quality='high'){
     sparks.visible=motion&&(wave||release||flare);
     if(sparks.visible){
       const count=quality==='low'?12:quality==='medium'?24:42;
-      const t=release?1-d.flash/.51:wave?1-d.impact/.60:f;
+      const t=release?1-d.flash/.51:wave?1-d.impact/.56:f;
       if(release)place(boltA,c,2*d.seal,.06,0);
-      else if(wave)place(boltA,c,d.kind==='charge'?2*d.target:0,.06,d.kind==='slam'||d.kind==='volley'?-4.7:.09);
+      else if(wave)place(boltA,c,d.impactKind==='charge'?2*d.impactLane:0,.06,d.impactKind==='slam'?-4.7:.09);
       else boltA.set(b.x,c.y+.06,b.z);
       for(let j=0;j<count;j++){
         const a=j*2.3999632,r=(.45+5.4*t)*(.56+(j%7)*.091);
@@ -1043,7 +1065,7 @@ export async function createView(canvas,quality='high'){
       const at=onGrade(track,s.distance,s.x),bt=onGrade(track,s.bossDistance,s.bossX);
       relight(env.lighting,track,s,at.y,time);
       if(p2){p2.coverage.value=1;if(!s.bout||menu)p2.root.scale.setScalar(1);}
-      let ya=at.yaw,yb=bt.yaw,tiltA=0,tiltB=0,groundA=at.y,groundB=bt.y,lift=s.jumpHeight;
+      let ya=at.yaw,yb=bt.yaw,tiltA=0,tiltB=0,bossPitch=0,groundA=at.y,groundB=bt.y,lift=s.jumpHeight;
       let fov=portrait?62:53, offsetX=0,offsetY=0;
       if(menu){
         const d=onGrade(track,4,0),breath=.21*sin(time*.48)*reduced;
@@ -1078,22 +1100,19 @@ export async function createView(canvas,quality='high'){
       } else if(s.bout){
         const duel=s.bout,c=onGrade(track,s.length-19,0),q=1-sat(duel.left/duel.duration);
         const win=duel.state==='victory',down=duel.state==='defeat';
-        const size=bossScale(duel),titan=sat((size-2.75)/2);
+        const size=bossScale(duel),titan=sat((size-2.75)/2),pose=bossChoreography(duel);
         place(a,c,s.x,lift,0);
-        place(b,bt,0,win?(-.42-3.7*titan)*smooth(q):0,0);
-        ya=c.yaw+.16*s.lean;yb=c.yaw+PI-.10*s.bossX;
-        tiltA=s.lean*-.12-(down?.38*smooth(q):0);tiltB=win?.52*smooth(q):0;
-        const action=down?'Fall':win&&q>.52?'Jump':s.jump>0?'Jump':s.slide>0?'Slide':
+        place(b,bt,0,pose.lift,0);
+        ya=c.yaw+.16*s.lean;yb=c.yaw+PI-.10*s.bossX+pose.yaw;
+        tiltA=s.lean*-.12-(down?.38*smooth(q):0);
+        const action=down?'Fall':win&&q>.55?'Jump':s.jump>0?'Jump':s.slide>0?'Slide':
           Math.abs(s.lean)>.20?'Turn':'Idle';
-        if(win&&q>.52)a.y+=.40*sin(PI*sat((q-.52)/.48));
+        if(win&&q>.55)a.y+=.42*sin(PI*sat((q-.55)/.45));
         p1?.pose(action,dt,action==='Turn'?.35:action==='Jump'?.84:action==='Slide'?.69:0,1);
         if(p2){
           p2.coverage.value=1;p2.root.visible=true;p2.root.scale.setScalar(size);
-          const attack=duel.state==='windup'&&(duel.kind==='charge'?'Charge':duel.kind==='sweep'?'Roar':'Slam');
-          let clip=win?'Fall':duel.state==='rally'||duel.state==='arrival'?'Roar':
-            duel.state==='burst'?'Stumble':attack||'Idle';
-          if(!p2.actions[clip])clip='Idle';
-          p2.pose(clip,dt,duel.state==='windup'&&clip!=='Charge'?duel.duration:0);
+          p2.poseDuel(pose,dt);
+          bossPitch=pose.pitch;tiltB=pose.roll;
         }
         const intro=duel.state==='arrival'?(1-smooth(q))*reduced:0;
         const outro=win?smooth(q)*reduced:0;
@@ -1248,7 +1267,7 @@ export async function createView(canvas,quality='high'){
         p1?.pose(beat<.8?'Jump':'Idle',dt,.70);
       }
       if(p1){p1.root.position.copy(a);p1.root.rotation.set(0,ya+(!menu&&s.status==='running'?(s.spin||0):0),tiltA,'YXZ')}
-      if(p2){p2.root.position.copy(b);p2.root.rotation.set(0,yb,tiltB,'YXZ')}
+      if(p2){p2.root.position.copy(b);p2.root.rotation.set(bossPitch,yb,tiltB,'YXZ')}
       // Light caught by wet paving and warm stone keeps the brown jacket
       // legible under the darkest lintels, without an emissive silhouette.
       const follow=!menu&&!end;

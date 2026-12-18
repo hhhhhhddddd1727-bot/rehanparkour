@@ -3,7 +3,7 @@ import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mj
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
 import {hasPrecisionDeck,precisionSurface} from './precision-render.mjs?v=31';
 
-import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,tickDuel} from './citadel-duel.mjs?v=39';
+import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,tickDuel} from './citadel-duel.mjs?v=40';
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
 const BOSS_LEVELS=new Set([6,16]);
@@ -303,9 +303,10 @@ class Pursuit {
     if(e==='warn'||e==='echo'||e==='phase'||e==='seal-open')s._emit('duel-'+e,{kind:b.kind,phase:b.phase});
     if(e==='seal-hit'){s._bonus+=250;s.shake=.22;s._emit(b.hp?'duel-seal-hit':'duel-victory');}
     if(e==='hurt'||e==='defeat'){s.hits++;s.shake=.36;s._emit('duel-hurt');}
-    const charge=b.kind==='charge'&&b.state==='windup'?(1-b.left/b.duration)**5:0;
-    s.bossX+=(2*b.target*charge-s.bossX)*(1-Math.exp(-9*dt));
-    const goal=7.7+(b.phase-1)*2.0-3.1*charge+(b.state==='victory'?1.4:0);
+    const run=b.kind==='charge'&&b.state==='windup'?Math.max(0,(1-b.left/b.duration-.35)/.65):0;
+    const charge=run*run+(b.impactKind==='charge'&&b.state!=='windup'?.85*b.impact/.56:0);
+    s.bossX+=(2*(run?b.target:b.impactLane)*charge-s.bossX)*(1-Math.exp(-9*dt));
+    const goal=7.7+(b.phase-1)*2.0-4.0*charge+(b.state==='victory'?1.4:0);
     s.bossDistance+=(s.distance+goal-s.bossDistance)*(1-Math.exp(-6*dt));
     s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
     if(e==='lost'){
