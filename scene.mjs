@@ -384,59 +384,104 @@ export async function createView(canvas,quality='high'){
   world.background=new THREE.Color(0x213134);
   const fill=new THREE.PointLight(0xffede2,6.2,10,1.8);world.add(fill);
   const trail=new Trail(world);
-  // Four reusable floor meshes, never present on the normal route.
+  // Boss-only budget: static geometries and one capped spark batch, reused each frame.
   const duelFX=new THREE.Group();duelFX.visible=false;world.add(duelFX);
-  const pulse=new THREE.Mesh(new THREE.CylinderGeometry(.045,.14,1,8,1,true),new THREE.MeshBasicMaterial({color:0xffffbb,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
-  const pulseDirection=vec(),pulseUp=new THREE.Vector3(0,1,0),pulseStart=vec(),pulseEnd=vec();
-  pulse.visible=false;duelFX.add(pulse);
-  const flare=(geometry,color,opacity)=>{
-    const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+  const bolt=new THREE.Mesh(new THREE.CylinderGeometry(.025,.13,1,8,1,true),new
+    THREE.MeshBasicMaterial({color:0x85fce3,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  const boltDir=vec(),up=new THREE.Vector3(0,1,0),boltA=vec(),boltB=vec();
+  duelFX.add(bolt);
+  const fxMesh=(geometry,color,opacity)=>{
+    const m=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
       color,opacity,transparent:true,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2
     }));
-    mesh.rotation.x=-PI/2;duelFX.add(mesh);return mesh;
+    m.rotation.x=-PI/2;duelFX.add(m);return m;
   };
-  const duelWave=flare(new THREE.RingGeometry(.90,1,56),0xfcb85e,.8),
-    strikeLane=flare(new THREE.PlaneGeometry(1.73,8.7),0xff6646,.32),
-    sweepLine=flare(new THREE.PlaneGeometry(6.4,1.25),0xfd8964,.54),
-    openingRing=flare(new THREE.RingGeometry(.8,1,42),0x98edb7,.82);
-  function renderDuelFX(s,axis){
-    const duel=s.bout,f=1-sat(duel.left/duel.duration);
+  const telegraph=fxMesh(new THREE.RingGeometry(.91,1,48),0xffb05a,.8),
+    impactWave=fxMesh(new THREE.RingGeometry(.80,1,48),0xff7c45,.72),
+    outerWave=fxMesh(new THREE.RingGeometry(.955,1,48),0xffd683,.62),
+    chargeLane=fxMesh(new THREE.PlaneGeometry(1.82,10.6),0xff5a36,.44),
+    sweepLine=fxMesh(new THREE.PlaneGeometry(6.45,.98),0xffaa64,.54),
+    sealBase=fxMesh(new THREE.CircleGeometry(.72,32),0x16b9a8,.50),
+    sealRing=fxMesh(new THREE.RingGeometry(.71,.84,40),0x88fff0,.94),
+    sealGlyph=fxMesh(new THREE.RingGeometry(.30,.49,4),0xd3fff0,.96),
+    phaseHalo=fxMesh(new THREE.RingGeometry(.92,1,52),0xf13a71,.7);
+  const sparkGeo=new THREE.BufferGeometry(),sparkData=new Float32Array(42*3);
+  sparkGeo.setAttribute('position',new THREE.BufferAttribute(sparkData,3).setUsage(THREE.DynamicDrawUsage));
+  const sparks=new THREE.Points(sparkGeo,new THREE.PointsMaterial({color:0xff9261,size:.105,
+    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  sparks.frustumCulled=false;duelFX.add(sparks);
+  function renderDuelFX(s,c){
+    const d=s.bout,f=1-sat(d.left/d.duration),wind=d.state==='windup',wave=d.impact>0;
+    const seal=d.state==='seal',release=d.seal!==null&&d.flash>0&&(d.state==='burst'||d.state==='victory');
+    const flare=d.state==='rally'||d.state==='arrival', warm=d.phase===3?0xff497a:0xff8652;
     duelFX.visible=true;
-    pulse.visible=duel.strike&&duel.flash>0&&duel.phase===3;
-    if(pulse.visible){
-      pulseStart.copy(a);pulseStart.y+=1.13;pulseEnd.copy(b);pulseEnd.y+=3.8;
-      pulseDirection.subVectors(pulseEnd,pulseStart);
-      const travel=sat((.33-duel.flash)/.19), length=pulseDirection.length();
-      pulseDirection.normalize();pulse.quaternion.setFromUnitVectors(pulseUp,pulseDirection);
-      pulse.scale.set(1+.75*travel,Math.min(length,1.45+4*travel),1+.75*travel);
-      pulse.position.copy(pulseStart).addScaledVector(pulseDirection,travel*length);
-      pulse.material.opacity=Math.min(1,duel.flash*8);
+    telegraph.visible=wind&&(d.kind==='slam'||d.kind==='volley');
+    if(telegraph.visible){
+      const radius=.7+4.6*f*f;
+      place(telegraph.position,c,0,.054,-4.5);telegraph.scale.set(radius,radius,1);
+      telegraph.material.color.set(warm);telegraph.material.opacity=.60+.32*f;
     }
-    const wind=duel.state==='windup';
-    duelWave.visible=wind&&(duel.kind==='slam'||duel.kind==='volley');
-    strikeLane.visible=wind&&duel.kind==='charge';
-    sweepLine.visible=wind&&duel.kind==='sweep';
-    openingRing.visible=duel.state==='open'||duel.state==='victory';
-    if(duelWave.visible){
-      const radius=1.2+5.8*f*f;
-      place(duelWave.position,axis,0,.045,-5.45);duelWave.scale.set(radius,radius,1);
-      duelWave.material.opacity=.58+.35*f;
+    chargeLane.visible=wind&&d.kind==='charge';
+    if(chargeLane.visible){
+      place(chargeLane.position,c,2*d.target,.051,-3.55);
+      chargeLane.rotation.set(-PI/2,0,c.yaw,'YXZ');chargeLane.material.opacity=.18+.43*f;
     }
-    if(strikeLane.visible){
-      place(strikeLane.position,axis,2*duel.target,.043,-2.7);
-      strikeLane.rotation.set(-PI/2,0,axis.yaw,'YXZ');
-      strikeLane.material.color.set(duel.parried?0x96e8aa:0xff6840);
-      strikeLane.material.opacity=.16+.47*f;
-    }
+    sweepLine.visible=wind&&d.kind==='sweep';
     if(sweepLine.visible){
-      place(sweepLine.position,axis,0,.048,mix(-5.4,.20,f*f));
-      sweepLine.rotation.set(-PI/2,0,axis.yaw,'YXZ');sweepLine.material.opacity=.25+.55*f;
+      place(sweepLine.position,c,0,.065,mix(-6.2,.17,f*f));
+      sweepLine.rotation.set(-PI/2,0,c.yaw,'YXZ');sweepLine.material.opacity=.40+.42*f;
     }
-    if(openingRing.visible){
-      const scale=duel.state==='open'?1.05+.11*sin(8*f):1.1+2.5*f;
-      openingRing.position.set(b.x,axis.y+.045,b.z);openingRing.scale.set(scale,scale,1);
-      openingRing.material.opacity=duel.state==='open'?.84:.85*(1-f);
+    sealBase.visible=sealRing.visible=sealGlyph.visible=seal;
+    if(seal){
+      place(sealBase.position,c,2*d.seal,.057,0);
+      place(sealRing.position,c,2*d.seal,.064,0);
+      place(sealGlyph.position,c,2*d.seal,.070,0);
+      sealGlyph.rotation.z=c.yaw+(motion?time*1.15:0);
+      sealRing.material.opacity=motion?.82+.16*sin(time*7):.93;
     }
+    bolt.visible=release;
+    if(release){
+      place(boltA,c,2*d.seal,.11,0);boltB.copy(b);boltB.y+=bossScale(d)*1.05;
+      boltDir.subVectors(boltB,boltA);const length=boltDir.length();
+      bolt.position.copy(boltA).lerp(boltB,.5);bolt.quaternion.setFromUnitVectors(up,boltDir.normalize());
+      bolt.scale.set(1+d.flash,length,1+d.flash);bolt.material.opacity=sat(d.flash*2.6);
+    }
+    const shock=wave&&(d.kind==='slam'||d.kind==='volley');
+    impactWave.visible=outerWave.visible=shock||release;
+    if(shock||release){
+      const t=1-(release?d.flash/.51:d.impact/.60);
+      const radius=.65+t*(release?3.7:8.6);
+      for(const [m,k] of [[impactWave,1],[outerWave,1.22]]){
+        place(m.position,c,release?2*d.seal:0,.067+k*.02,release?0:-4.7);
+        m.scale.set(radius*k,radius*k,1);m.material.opacity=(1-t)*.8;
+        m.material.color.set(release?0x81fce9:warm);
+      }
+    }
+    phaseHalo.visible=flare;
+    if(flare){
+      const size=1.9+4.3*f;phaseHalo.position.set(b.x,c.y+.065,b.z);
+      phaseHalo.scale.set(size,size,1);phaseHalo.material.color.set(warm);phaseHalo.material.opacity=.70*(1-f);
+    }
+    sparks.visible=motion&&(wave||release||flare);
+    if(sparks.visible){
+      const count=quality==='low'?12:quality==='medium'?24:42;
+      const t=release?1-d.flash/.51:wave?1-d.impact/.60:f;
+      if(release)place(boltA,c,2*d.seal,.06,0);
+      else if(wave)place(boltA,c,d.kind==='charge'?2*d.target:0,.06,d.kind==='slam'||d.kind==='volley'?-4.7:.09);
+      else boltA.set(b.x,c.y+.06,b.z);
+      for(let j=0;j<count;j++){
+        const a=j*2.3999632,r=(.45+5.4*t)*(.56+(j%7)*.091);
+        sparkData[3*j]=boltA.x+r*cos(a);
+        sparkData[3*j+1]=boltA.y+.11+sin(PI*t)*(.6+(j%6)*.19);
+        sparkData[3*j+2]=boltA.z+r*sin(a);
+      }
+      sparkGeo.setDrawRange(0,count);sparkGeo.attributes.position.needsUpdate=true;
+      sparks.material.opacity=.85*(1-t);sparks.material.color.set(release?0x9bffed:warm);
+    }
+  }
+  function bossScale(d){
+    const curr=[2.75,3.45,4.75][d.phase-1];
+    return d.state==='rally'?mix([2.75,2.75,3.45][d.phase-1],curr,smooth(1-d.left/d.duration)):curr;
   }
   let env=null,envSlot=null,track=null,motion=true,mode='',time=0,aspect=1,w=0,h=0;
   let prepareEpoch=0,victoryCG=null;
@@ -1033,33 +1078,31 @@ export async function createView(canvas,quality='high'){
       } else if(s.bout){
         const duel=s.bout,c=onGrade(track,s.length-19,0),q=1-sat(duel.left/duel.duration);
         const win=duel.state==='victory',down=duel.state==='defeat';
-        const titan=duel.phase===3?(duel.state==='rally'?smooth(q):1):0;
-        const punch=s.move==='punch'&&s.moveLeft>0;
-        const parry=s.move==='parry'&&s.moveLeft>0;
-        const effort=punch?sin(PI*sat(s.moveLeft/.37)):0;
-        place(a,c,s.x,lift,-.98*effort);
-        place(b,bt,0,win?(-.32-3.4*titan)*smooth(q):0,0);
-        ya=c.yaw+.16*s.lean+(punch?.25*effort:0);yb=c.yaw+PI-.10*s.bossX;
-        tiltA=s.lean*-.12+(parry?.10:0)-(down?.38*smooth(q):0);tiltB=win?.38*smooth(q):0;
+        const size=bossScale(duel),titan=sat((size-2.75)/2);
+        place(a,c,s.x,lift,0);
+        place(b,bt,0,win?(-.42-3.7*titan)*smooth(q):0,0);
+        ya=c.yaw+.16*s.lean;yb=c.yaw+PI-.10*s.bossX;
+        tiltA=s.lean*-.12-(down?.38*smooth(q):0);tiltB=win?.52*smooth(q):0;
         const action=down?'Fall':win&&q>.52?'Jump':s.jump>0?'Jump':s.slide>0?'Slide':
-          punch||parry?'Turn':Math.abs(s.lean)>.16?'Run':'Idle';
+          Math.abs(s.lean)>.20?'Turn':'Idle';
         if(win&&q>.52)a.y+=.40*sin(PI*sat((q-.52)/.48));
-        p1?.pose(action,dt,action==='Turn'?.35:action==='Jump'?.84:action==='Slide'?.69:.0,1.0);
+        p1?.pose(action,dt,action==='Turn'?.35:action==='Jump'?.84:action==='Slide'?.69:0,1);
         if(p2){
-          p2.coverage.value=1;p2.root.visible=true;p2.root.scale.setScalar(1+2.65*titan);
-          const attacks=duel.state==='windup'&&(duel.kind==='charge'?'Charge':duel.kind==='sweep'?'Roar':'Slam');
+          p2.coverage.value=1;p2.root.visible=true;p2.root.scale.setScalar(size);
+          const attack=duel.state==='windup'&&(duel.kind==='charge'?'Charge':duel.kind==='sweep'?'Roar':'Slam');
           let clip=win?'Fall':duel.state==='rally'||duel.state==='arrival'?'Roar':
-            duel.state==='recoil'&&duel.strike?'Stumble':attacks||'Idle';
-          if(!p2.actions[clip])clip=win||duel.strike?'Idle':attacks||'Idle';
+            duel.state==='burst'?'Stumble':attack||'Idle';
+          if(!p2.actions[clip])clip='Idle';
           p2.pose(clip,dt,duel.state==='windup'&&clip!=='Charge'?duel.duration:0);
         }
-        const entry=duel.state==='arrival'?(1-smooth(q))*reduced:0;
+        const intro=duel.state==='arrival'?(1-smooth(q))*reduced:0;
         const outro=win?smooth(q)*reduced:0;
-        const dx=(portrait?1.28:2.7)+1.24*entry+outro*1.4-.83*titan;
-        const impact=reduced*duel.flash*.14;
-        place(cameraPos,c,dx+s.x*(portrait?.47:.16)+impact*sin(time*78),portrait?3.05:3.16, (portrait?5.24:4.93)+entry*1.85-outro*2.1+.35*titan);
-        place(focus,c,s.x*.20,1.3+.27*entry+1.9*titan,-2.9-2.1*titan);
-        fov=(portrait?63:55)+4*titan;
+        const dx=(portrait?.77:2.2)+.75*intro+.69*outro-.65*titan;
+        const jolt=reduced*Math.max(duel.flash*.23,duel.impact*.16);
+        place(cameraPos,c,dx+s.x*(portrait?.21:.11)+jolt*sin(time*58),portrait?3.5:3.42,
+          (portrait?5.40:5.75)+.74*intro+.3*titan-outro*1.3);
+        place(focus,c,s.x*.13,(portrait?2.13:2.48)+.40*intro+1.40*titan,-4.2-1.4*titan);
+        fov=(portrait?61:54)+6*titan;
         groundA=c.y;groundB=bt.y;
         renderDuelFX(s,c);
       } else if(end&&s.endReason==='precision-fall'){
@@ -1214,7 +1257,8 @@ export async function createView(canvas,quality='high'){
       // The race and every other district keep their existing lighting parameters.
       if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
       fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
-      fill.color.set(!menu&&s.bout?.phase===3?0xff7354:0xffede2);
+      fill.color.set(!menu&&s.bout?.flash>.28&&s.bout.seal!==null?0x7ffbe8:!menu&&s.bout?.phase===3?0xff7354:0xffede2);
+      if(!menu&&s.bout){fill.intensity+=2.5*s.bout.impact+3*s.bout.flash;}
       trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
       const runnerGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.distance,s.x||0);
       const chaserGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.bossDistance,s.bossX||0);

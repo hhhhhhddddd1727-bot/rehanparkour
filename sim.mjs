@@ -3,7 +3,7 @@ import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mj
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
 import {hasPrecisionDeck,precisionSurface} from './precision-render.mjs?v=31';
 
-import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,duelAction,armParry,landStrike,tickDuel} from './citadel-duel.mjs?v=37';
+import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,tickDuel} from './citadel-duel.mjs?v=38';
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
 const BOSS_LEVELS=new Set([6,16]);
@@ -69,7 +69,7 @@ class Pursuit {
   // Optional counters are confined to the two authored Jayden finales.
   get bossAction(){
     if(this.status!=='running'||!BOSS_LEVELS.has(this.level))return '';
-    if(this.bout)return duelAction(this.bout);
+    if(this.bout)return '';
     if(this.level===CITADEL_LEVEL)return '';
     if(this.warning?.type==='charge'&&!this.warning.committed)return 'parry';
     return this.counter>0?'strike':'';
@@ -92,19 +92,7 @@ class Pursuit {
     const s=this;
     if(s.status!=='running')return false;
     if(s.bout&&['arrival','rally','victory','defeat'].includes(s.bout.state))return false;
-    if(s.bout&&(action==='strike'||action==='parry')){
-      if(s.bossAction!==action||!hasGround(s)||s.slide>0)return false;
-      if(action==='parry'){
-        if(!armParry(s.bout))return false;
-        s.move='parry';s.moveLeft=.36;s._emit('attackStart',{move:s.move});
-      }else{
-        if(!landStrike(s.bout))return false;
-        s.move='punch';s.moveLeft=.37;s.attackCount++;s._bonus+=250;
-        s._emit('attackHit',{move:'punch',kind:'bossStrike',points:250});
-        if(!s.bout.hp)s._emit('duel-victory');
-      }
-      return true;
-    }
+    if(s.bout&&(action==='strike'||action==='parry'))return false;
     if(action==='strike'||action==='parry'){
       if(s.bossAction!==action||s.cooldown>0||s.slide>0||s.stumble>0||!hasGround(s))return false;
       const move=action==='parry'?'parry':'punch';
@@ -312,13 +300,12 @@ class Pursuit {
   _tickCitadel(dt){
     const s=this,b=s.bout;
     const e=tickDuel(b,dt,{lane:s.lane,x:s.x,y:s.jumpHeight,sliding:s.slide>.025});
-    if(e==='warn'||e==='echo'||e==='phase'||e==='open')s._emit('duel-'+e,{kind:b.kind,phase:b.phase,parried:b.parried});
+    if(e==='warn'||e==='echo'||e==='phase'||e==='seal-open')s._emit('duel-'+e,{kind:b.kind,phase:b.phase});
+    if(e==='seal-hit'){s._bonus+=250;s.shake=.22;s._emit(b.hp?'duel-seal-hit':'duel-victory');}
     if(e==='hurt'||e==='defeat'){s.hits++;s.shake=.36;s._emit('duel-hurt');}
     const charge=b.kind==='charge'&&b.state==='windup'?(1-b.left/b.duration)**5:0;
-    const target=charge>0?2*b.target:0;
-    s.bossX+=(target-s.bossX)*(1-Math.exp(-9*dt));
-    const titan=b.phase===3;
-    const goal=titan?(b.state==='open'?8.2:b.state==='victory'?12.7:13.0-6.4*charge):b.state==='open'?2.25:b.state==='victory'?4.1:5.4-3.35*charge;
+    s.bossX+=(2*b.target*charge-s.bossX)*(1-Math.exp(-9*dt));
+    const goal=7.7+(b.phase-1)*2.0-3.1*charge+(b.state==='victory'?1.4:0);
     s.bossDistance+=(s.distance+goal-s.bossDistance)*(1-Math.exp(-6*dt));
     s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
     if(e==='lost'){

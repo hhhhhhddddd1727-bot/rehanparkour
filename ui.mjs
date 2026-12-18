@@ -1,4 +1,4 @@
-import {PARRY_WINDOW} from './citadel-duel.mjs?v=37';
+import {DUEL_HP,RUNNER_HP} from './citadel-duel.mjs?v=38';
 import {bossTouchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs?v=swipe24';
 import {createWallet,skins,skinById} from './skins.mjs';
 import {LEVELS} from './levels.mjs';
@@ -400,7 +400,7 @@ export function createUI(callbacks){
       </div>
       <section id="duel" hidden aria-label="${t('Jayden \u5bf9\u51b3','Jayden duel')}">
           <div class="duel-top"><b id="duel-title">JAYDEN</b><span id="duel-phase"></span></div>
-          <div class="duel-track" role="progressbar" aria-label="Jayden" aria-valuemin="0" aria-valuemax="9" id="duel-health"><i id="duel-fill"></i><b id="duel-hp">9 / 9</b></div>
+          <div class="duel-track" role="progressbar" aria-label="Jayden" aria-valuemin="0" aria-valuemax="${DUEL_HP}" id="duel-health"><i id="duel-fill"></i><b id="duel-hp">${DUEL_HP} / ${DUEL_HP}</b></div>
           <div class="duel-top"><b>REHAN</b><b id="duel-life"></b></div>
           <div id="duel-cue" role="status"></div>
           <div class="duel-timing"><i id="duel-clock"></i></div>
@@ -497,7 +497,8 @@ export function createUI(callbacks){
       case 'duel-warn':case 'duel-echo':audio.play(e.kind==='charge'?'charge':e.kind==='sweep'?'roar':'slam');break;
       case 'duel-phase':audio.play('roar');break;
       case 'duel-hurt':audio.play('hit');root.classList.add('wounded');clearTimeout(blinkTimer);blinkTimer=setTimeout(()=>root.classList.remove('wounded'),420);break;
-      case 'duel-victory':audio.play('reward');break;
+      case 'duel-seal-open':audio.play('coin');break;
+      case 'duel-seal-hit':case 'duel-victory':audio.play('reward');break;
       case 'checkpoint':say(t('已到达检查点','Checkpoint reached'));break;
       case 'charge':if(e.dodged)say(t('躲开冲锋','Charge evaded'),780);break;
       case 'armor':say(t('肉盾生效 · 躲避不增加间距','Meat Shield · No dodge gains'),1900);break;
@@ -550,28 +551,30 @@ export function createUI(callbacks){
     el.duel.hidden=!b;el.pursuit.hidden=!!b;
     if(!b)return;
     el.duel.dataset.state=b.state;el.duel.dataset.phase=b.phase;
-    el.duel.dataset.hot=String(b.state==='open'||b.state==='windup'&&b.left<=(b.kind==='charge'?PARRY_WINDOW:.44));
+    el.duel.dataset.hot=String(b.state==='seal'||b.state==='windup'&&b.left<=.40);
     updateText(el['duel-phase'],b.phase===3?t('\u6700\u7ec8\u9636\u6bb5','FINAL PHASE'):t('\u9636\u6bb5 ','Phase ')+b.phase+' / 3');
     updateText(el['duel-title'],t('\u51fb\u8d25 JAYDEN','DEFEAT JAYDEN'));
-    updateText(el['duel-hp'],b.hp+' / 9');
+    updateText(el['duel-hp'],b.hp+' / '+DUEL_HP);
     if(el['duel-health'].getAttribute('aria-valuenow')!==String(b.hp))el['duel-health'].setAttribute('aria-valuenow',b.hp);
-    el['duel-fill'].style.width=pct(b.hp/9);
-    updateText(el['duel-life'],'\u2665 '.repeat(b.player)+'\u2661 '.repeat(4-b.player));
+    el['duel-fill'].style.width=pct(b.hp/DUEL_HP);
+    updateText(el['duel-life'],'\u2665 '.repeat(b.player)+'\u2661 '.repeat(RUNNER_HP-b.player));
     const hot=el.duel.dataset.hot==='true';
+    const spot=b.seal<0?t('左侧','LEFT'):b.seal>0?t('右侧','RIGHT'):t('中间','CENTER');
     const cues={
-      arrival:t('\u8bc0\u6597\u5f00\u59cb \u2022 \u8eb2\u907f\u540e\u53cd\u51fb','Duel begins \u2022 Defend, then strike'),
-      rally:b.phase===3?t('\u5de8\u4eba Jayden \u89c9\u9192','Colossal Jayden awakens'):t('\u9636\u6bb5\u5207\u6362 \u2022 \u5c0f\u5fc3\uff01','New phase \u2022 Stay sharp'),
-      defeat:t('Rehan \u5012\u4e0b\u4e86','Rehan is down'),
-      victory:t('Jayden \u5df2\u88ab\u51fb\u8d25','Jayden defeated'),
-      recoil:b.strike?t('\u53cd\u51fb\u6210\u529f','Counter landed'):t('\u5c0f\u5fc3\u4e0b\u4e00\u51fb','Watch for the next attack'),
-      rest:t('\u4e0b\u6b21\u8bb0\u5f97\u53cd\u51fb','Strike when he opens up'),
-      open:t('\u73b0\u5728\u53cd\u51fb\uff01','STRIKE NOW!'),
+      arrival:t('避开攻击，踩亮地上的封印','Survive the attacks. Step on the glowing seals.'),
+      rally:b.phase===3?t('巨人 Jayden 觉醒','Colossal Jayden awakens'):t('封印打破了护甲','The seals broke his armor'),
+      defeat:t('Rehan 倒下了','Rehan is down'),
+      victory:t('Jayden 已被击败','Jayden defeated'),
+      burst:t('封印爆发！','Seal unleashed!'),
+      hurt:t('小心下一击','Watch for the next attack'),
+      rest:t('下次踩上发光的封印','Next time, step onto the glowing seal'),
+      seal:t('踩上封印：','STEP ON SEAL: ')+spot,
     };
-    const danger=b.kind==='charge'?(b.parried?t('\u683c\u6321\u6210\u529f','Parry set'):hot?t('\u73b0\u5728\u683c\u6321\u6216\u95ea\u907f','PARRY OR DODGE!'):t('\u51b2\u649e \u2022 \u95ea\u907f\u6216\u683c\u6321','Charge \u2022 Dodge or parry')):
-      b.kind==='sweep'?(hot?t('\u73b0\u5728\u4e0b\u6ed1\uff01','SLIDE NOW!'):t('\u6a2a\u626b \u2022 \u51c6\u5907\u4e0b\u6ed1','Sweep \u2022 Get ready to slide')):
-      hot?t('\u73b0\u5728\u8df3\uff01','JUMP NOW!'):b.kind==='volley'?
-        (b.follow?t('\u7b2c\u4e8c\u9053\u51b2\u51fb\u6ce2','Second shockwave coming'):t('\u53cc\u91cd\u51b2\u51fb\u6ce2 \u2022 \u8df3\u4e24\u6b21','Double shockwave \u2022 Jump twice')):
-        t('\u91cd\u51fb \u2022 \u51c6\u5907\u8df3\u8dc3','Slam \u2022 Get ready to jump');
+    const danger=b.kind==='charge'?t('冲撞：离开红色跑道','Charge: leave the red lane'):
+      b.kind==='sweep'?(hot?t('现在下滑！','SLIDE NOW!'):t('横扫：准备下滑','Sweep: get ready to slide')):
+      hot?t('现在跳！','JUMP NOW!'):b.kind==='volley'?
+        (b.follow?t('第二道冲击波即将来袭','Second shockwave coming'):t('双重冲击波：跳两次','Double shockwave: jump twice')):
+        t('重击：准备跳跃','Slam: get ready to jump');
     updateText(el['duel-cue'],b.state==='windup'?danger:cues[b.state]||'');
     el['duel-clock'].style.width=pct(b.left/b.duration);
   }
@@ -602,9 +605,8 @@ export function createUI(callbacks){
     }
     el.keytip.hidden=s.time>5||!!s.warning;
     paintDuel(s);
-    const hold=s.bout?.state==='windup'&&s.bout.kind==='charge'&&!s.bout.parried;
-    const action=s.bossAction||(hold?'parry':'');
-    el['combat-pad'].dataset.window=hold&&!s.bossAction?'wait':'go';
+    const action=s.bout?'':s.bossAction;
+    el['combat-pad'].dataset.window='go';
     if(action!==combatKey){
       combatKey=action;el['combat-pad'].hidden=!action;
       for(const b of bossPads)b.hidden=b.dataset.action!==action;
