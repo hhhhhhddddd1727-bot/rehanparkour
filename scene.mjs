@@ -60,7 +60,8 @@ function daylight(rig,quality){
   fog.near=quality==='low'?5.5:8;
   basin(rig);
   rig.horizon=quality==='high'?95:quality==='medium'?78:64;
-  sky.material.uniforms.uCloud={value:1};
+  rig.proceduralClouds=quality!=='low';
+  sky.material.uniforms.uCloud={value:rig.proceduralClouds?1:0};
   // World-locked sky. A blue zenith and soft angular cloud banks instead of
   // a mobile light halo or a texture that turns with the camera.
   sky.material.fragmentShader=`
@@ -158,7 +159,7 @@ function relight(rig,track,s,y,time){
   hemi.intensity=mix(a[8],b[8],t);
   rimlight.intensity=mix(a[9],b[9],t);
   fog.far=rig.horizon*mix(a[10],b[10],t);
-  U.uCloud.value=mix(a[11],b[11],t);
+  U.uCloud.value=rig.proceduralClouds?mix(a[11],b[11],t):0;
   if(rig.waves)rig.waves.value.set(mix(+(a===weather[6]),+(b===weather[6]),t),
     mix(+(a===weather[4]),+(b===weather[4]),t),time);
 }
@@ -290,7 +291,7 @@ class Cast {
     this.mixer.update(dt);
   }
   reset(){
-    this.mixer.stopAllAction();this.current='';this.active=null;
+    this.mixer.stopAllAction();this.current='';this.active=null;this.offscreenTime=0;
   }
   dispose(closeImages=false){
     this.reset();this.mixer.uncacheRoot(this.model);release(this.root,closeImages);
@@ -373,7 +374,10 @@ class Trail {
 }
 
 export async function createView(canvas,quality='high'){
-  const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance',alpha:false,stencil:false});
+  // Antialias and texture tier are fixed for this context. Quality changes still
+  // apply resolution/lighting instantly; reopening with the saved preset swaps assets.
+  const liteAssets=quality==='low';
+  const renderer=new THREE.WebGLRenderer({canvas,antialias:!liteAssets,powerPreference:'high-performance',alpha:false,stencil:false});
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.shadowMap.type=THREE.PCFShadowMap;
   const world=new THREE.Scene(),cam=new THREE.PerspectiveCamera(54,1,.075,265);
@@ -391,6 +395,7 @@ export async function createView(canvas,quality='high'){
   let crouch=null,poseTimer=0,poseAbort=null,poseEpoch=0,busyPose=false,homeVisible=false;
   const missing=()=>names.filter(n=>!actors[n]);
   const poseUrl=new URL('./assets/characters/jayden-menu.glb',import.meta.url);
+  const castUrl=(model,version)=>new URL('./assets/characters/'+(liteAssets?'lite/':'')+model+'.glb'+(liteAssets?'?v=lite28':version?'?v='+version:''),import.meta.url);
   function leaveHome(unload=false){
     homeVisible=false;poseEpoch++;
     clearTimeout(poseTimer);poseTimer=0;
@@ -398,7 +403,7 @@ export async function createView(canvas,quality='high'){
     if(unload&&crouch){release(crouch,true);crouch=null}
   }
   function maybeLoadMenuPose(){
-    if(crouch||poseTimer||busyPose||document.hidden)return;
+    if(quality==='low'||crouch||poseTimer||busyPose||document.hidden)return;
     const token=poseEpoch;
     const current=()=>life&&token===poseEpoch&&homeVisible&&envSlot?.menu;
     poseTimer=setTimeout(async()=>{
@@ -492,7 +497,7 @@ export async function createView(canvas,quality='high'){
   }
   async function loadRunner(model){
     try{
-      const asset=await load.loadAsync(new URL('./assets/characters/'+model+'.glb?v='+(model==='rehan2'?'armreview25':model==='rehan3'?'sleeves1':'rig2'),import.meta.url).href);
+      const asset=await load.loadAsync(castUrl(model,model==='rehan2'?'armreview25':model==='rehan3'?'sleeves1':'rig2').href);
       if(!life||envSlot&&!envSlot.menu&&outfit.model!==model){release(asset.scene,true);return false}
       const runner=new Cast(model,asset,world);
       runner.root.removeFromParent();
@@ -593,7 +598,7 @@ export async function createView(canvas,quality='high'){
     fallbackRival(entry);
     if(skin.model){
       const model=skin.model, version=model==='rehan2'?'armreview25':model==='rehan3'?'sleeves1':'rig2';
-      load.loadAsync(new URL('./assets/characters/'+model+'.glb?v='+version,import.meta.url).href).then(asset=>{
+      load.loadAsync(castUrl(model,version).href).then(asset=>{
         if(!life||rivals.get(player.id)!==entry){release(asset.scene,true);return}
         const cast=new Cast(model,asset,rivalWorld);
         cast.model.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false}});
@@ -869,6 +874,7 @@ export async function createView(canvas,quality='high'){
       const next=['low','medium','high'].includes(q)?q:'high';
       if(next===quality&&env)return;
       if(quality!==next)actors.jayden?.coverage.cold();
+      if(next==='low'&&quality!=='low')leaveHome(true);
       quality=next;
       renderer.shadowMap.enabled=quality==='high';
       prepareEpoch++;unmountEnvironment();view.resize();
@@ -876,8 +882,8 @@ export async function createView(canvas,quality='high'){
     resize(){
       rivalRect=null;
       const width=Math.max(1,canvas.clientWidth||innerWidth),height=Math.max(1,canvas.clientHeight||innerHeight);
-      const scale=quality==='high'?1.5:quality==='medium'?1:.73;
-      const pixels=quality==='high'?2304000:quality==='medium'?1480000:960000;
+      const scale=quality==='high'?1.5:quality==='medium'?1:.60;
+      const pixels=quality==='high'?2304000:quality==='medium'?1480000:610000;
       const dpr=Math.min(devicePixelRatio||1,scale,Math.sqrt(pixels/(width*height)));
       frozenState=null;
       if(w===width&&h===height&&lastDpr===dpr)return;
@@ -892,7 +898,7 @@ export async function createView(canvas,quality='high'){
       open=true;
       await Promise.all(missing().map(async n=>{
         try{
-          const asset=await load.loadAsync(new URL('./assets/characters/'+n+'.glb'+(n==='rehan'?'?v=sleeves1':n==='jayden'?'?v=armreview25':''),import.meta.url).href);
+          const asset=await load.loadAsync(castUrl(n,n==='rehan'?'sleeves1':n==='jayden'?'armreview25':'').href);
           if(life){
             actors[n]=new Cast(n,asset,world);
             if(n==='rehan'){
@@ -1028,7 +1034,7 @@ export async function createView(canvas,quality='high'){
         const soon=s.warning;
         const strike=s.slam>0||(soon?.type==='slam'&&soon.seconds<.78);
         const attack=strike?'Slam':s.roar>0?'Roar':s.charge>0||s.encounter?.kind==='chase'?'Charge':s.armor>3.6?'Shield':'Run';
-        p2?.pose(attack,dt,({Slam:1.2,Roar:1.35,Shield:1.4})[attack],Math.min(1.68,Math.max(.82,s.bossPace/10)));
+
         // Smoothly rotate around the player at a bend. Sample both sides so
         // the camera starts panning before the 90-degree apex, never through it.
         const pre=track.sample(s.distance-3.2,0).yaw,post=track.sample(s.distance+4.5,0).yaw;
@@ -1086,6 +1092,14 @@ export async function createView(canvas,quality='high'){
           // Submit every live mesh once before skipping it. Otherwise the
           // first on-screen chase beat has to upload/compile the entire GLB.
           if(visibility===0&&!renderer.shadowMap.enabled&&p2.coverage.warmed())p2.root.visible=false;
+          // Preserve important attack/pose state. Low may defer an ordinary off-camera
+          // run animation update; render and collision state never depend on the mixer.
+          const pace=Math.min(1.68,Math.max(.82,s.bossPace/10));
+          if(quality==='low'&&!p2.root.visible&&attack==='Run'&&p2.current==='Run')p2.offscreenTime=(p2.offscreenTime||0)+dt;
+          else{
+            const catchUp=attack==='Run'&&p2.current==='Run'?(p2.offscreenTime||0):0;
+            p2.pose(attack,dt+catchUp,({Slam:1.2,Roar:1.35,Shield:1.4})[attack],pace);p2.offscreenTime=0;
+          }
         }
       }
       if(raceOutcome==='win'&&!end){

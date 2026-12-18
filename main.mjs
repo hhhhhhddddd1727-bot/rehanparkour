@@ -1,10 +1,9 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
 import {createSim} from './sim.mjs?v=challenge25';
-import {createView} from './scene.mjs?v=precision26';
-import {createUI} from './ui.mjs?v=challenge25';
+import {createUI} from './ui.mjs?v=29';
 import {createRace} from './race.mjs?v=27';
-import {createTnt} from './tnt.mjs?v=28';
+import {createTnt} from './tnt.mjs?v=29';
 import {createRaceFX} from './race-fx.mjs';
 
 const canvas=document.querySelector('#game'), boot=document.querySelector('#boot');
@@ -154,16 +153,28 @@ function paintRear(timestamp,rivals){
   view.renderRear?.(state,rearLens);
 }
 const raceFX=createRaceFX();
-const tnt=createTnt({lang:()=>ui.settings.lang,onBack:()=>race.open(),getVolume:()=>ui.settings.sfx ? .65 : 0,qa});
+const tnt=createTnt({lang:()=>ui.settings.lang,onBack:()=>{race.open();void bootRunner()},getVolume:()=>ui.settings.sfx ? .65 : 0,qa});
 function openTntLobby(){
   if(location.hostname==='hhhhhhddddd1727-bot.github.io'){
     location.assign('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/?tnt=');
     return;
   }
+  // Mobile enters the standalone arena route so its GPU and asset budget
+  // does not have to share a page with the legacy runner scene.
+  if(matchMedia('(pointer:coarse)').matches){
+    const target=new URL(location.href);
+    target.searchParams.set('tnt','');
+    location.assign(target.href);
+    return;
+  }
   tnt.open();
 }
 const race=createRace({openTnt:openTntLobby,lang:()=>ui.settings.lang,menu,ruleset:3,
-  prepare:(seed,skin,spawn,raceMode,raceRuleset)=>void enterLevel(createSim(0,seed,{race:true,spawn,raceMode,raceRuleset}),{online:true,skin}),
+  prepare:async(seed,skin,spawn,raceMode,raceRuleset)=>{
+    // A direct TNT invite can return to the classic lobby before the runner downloads.
+    await bootRunner();
+    if(race.active&&view)void enterLevel(createSim(0,seed,{race:true,spawn,raceMode,raceRuleset}),{online:true,skin});
+  },
   finish:()=>{raceEnd=0;},applyItem:kind=>state.applyRaceItem?.(kind)
 });
 if(qa) Object.defineProperty(window,'__runner',{get:()=>Object.freeze({
@@ -181,7 +192,7 @@ window.addEventListener('resize',()=>view?.resize());
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault(); pause(); boot.hidden=false; boot.textContent='图形暂不可用 · Graphics context lost. Reload to continue.';});
 function loop(timestamp){
   const dt=prev?Math.min(.075,Math.max(0,(timestamp-prev)/1000)):0; prev=timestamp;
-  if(tnt.playing){requestAnimationFrame(loop);return;}
+  if(tnt.opened||document.hidden){requestAnimationFrame(loop);return;}
   if(screen==='stage-loading'||screen==='stage-load-error'){
       hello.hidden=true;
     stopRear();victoryBanner.hidden=true;
@@ -248,21 +259,33 @@ function loop(timestamp){
   if(race.active)view.renderRivals?.(opponents,race.viewport,dt,race.outcome,race.now());else if(view.rivalCount)view.clearRivals();
   requestAnimationFrame(loop);
 }
-try{
-  view=await createView(canvas,ui.settings.quality);view.setMotion?.(ui.settings.motion);view.setSkin(ui.equipped);
-  if(!qa&&view.assetsReady){
-    await view.assetsReady;
-    if(view.waiting?.length) throw new Error('Missing game characters: '+view.waiting.join(', '));
-  }
-  if(await view.prepare(state,{menu:true})===false)throw Error('Menu preparation did not complete');
-  boot.hidden=true;ui.ready();if(new URL(location.href).searchParams.has('tnt')){
-   if(location.hostname==='hhhhhhddddd1727-bot.github.io')location.replace('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/?tnt='+encodeURIComponent(new URL(location.href).searchParams.get('tnt')||''));
-   else tnt.boot();
- }else race.boot();
-  requestAnimationFrame(loop);
-}catch(err){
-  console.error(err);
-  boot.hidden=false;boot.textContent='无法启动 · Game could not start. Refresh the page in a WebGL 2 browser.';
-  ui.error(boot.textContent);
+let runnerBoot;
+function bootRunner(){
+  return runnerBoot??=(async()=>{
+    try{
+      const {createView}=await import('./scene.mjs?v=29');
+      view=await createView(canvas,ui.settings.quality);
+      view.setMotion?.(ui.settings.motion);view.setSkin(ui.equipped);
+      if(!qa&&view.assetsReady){
+        await view.assetsReady;
+        if(view.waiting?.length)throw Error('Missing game characters: '+view.waiting.join(', '));
+      }
+      if(await view.prepare(state,{menu:true})===false)throw Error('Menu preparation did not complete');
+      boot.hidden=true;ui.ready();race.boot();
+      requestAnimationFrame(loop);
+    }catch(err){
+      console.error(err);
+      boot.hidden=false;boot.textContent='无法启动 | Game could not start. Refresh the page in a WebGL 2 browser.';
+      ui.error(boot.textContent);
+    }
+  })();
 }
-
+const invite=new URL(location.href).searchParams;
+if(invite.has('tnt')){
+  if(location.hostname==='hhhhhhddddd1727-bot.github.io'){
+    location.replace('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/?tnt='+encodeURIComponent(invite.get('tnt')||''));
+  }else{
+    boot.hidden=true;
+    tnt.boot();
+  }
+}else void bootRunner();

@@ -88,7 +88,7 @@ function readSave(){
   const unlocked=priorUnlock===6 && integer(data.stages?.[6]?.stars)>0 && LEVELS.length>6 ? 7 : priorUnlock;
   const on=(k,def=true)=>typeof pref[k]==='boolean'?pref[k]:def;
   return {
-    settings:{lang:pref.lang==='en'?'en':'zh',quality:['low','medium','high'].includes(pref.quality)?pref.quality:(matchMedia('(pointer:coarse)').matches?'medium':'high'),
+    settings:{lang:pref.lang==='en'?'en':'zh',quality:['low','medium','high'].includes(pref.quality)?pref.quality:(matchMedia('(pointer:coarse)').matches?'low':'high'),
       music:on('music'),sfx:on('sfx'),rearView:on('rearView',false),motion:on('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),touchLayouts:readTouchLayouts(pref.touchLayouts)},
     unlocked,
     stages:Array.from({length:LEVELS.length+1},(_,i)=>{
@@ -141,7 +141,7 @@ export function createUI(callbacks){
         <div class="menu-actions">
           ${BTN('play',`<span><strong>${t('关卡模式','Level Mode')}</strong><small>${pad(data.unlocked)} / ${title(data.unlocked)}</small></span>${ico('arrow')}`,'cta gold level-cta','play')}
           ${BTN('infinite',`<strong>${title(0)}</strong>${ico('arrow')}`,'cta dark','infinite')}
-          ${BTN('race',"<strong>"+t('好友生存赛（主站）','Multiplayer (main site)')+"</strong>",'cta dark race-entry','infinite','','data-race-open')}
+          ${BTN('race',"<strong>"+t('好友生存赛','Multiplayer')+"</strong>",'cta dark race-entry','infinite','','data-race-open')}
           <nav class="mini">${['levels','gallery','records','controls','settings'].map(k=>BTN(k,`<span>${k==='gallery'?t('图鉴','Gallery'):k==='levels'?t('选关','Levels'):k==='records'?t('排行','Records'):k==='controls'?t('操作','Controls'):L(k)}</span>`,'',k,'',`aria-label="${L(k)}"`)).join('')}</nav>
           ${storageNote()}
         </div>
@@ -235,6 +235,7 @@ export function createUI(callbacks){
     panel('settings',L('settings'),`<div class="settings-list">
       ${BTN('lang',`<span>${t('语言','Language')}</span><b>${t('简体中文 / EN','English / 中文')}</b>`,'setting')}
       <div class="setting"><span>${t('画质','Graphics')}</span><div class="chooser">${['low','medium','high'].map((q,i)=>BTN('quality',t(['低','中','高'][i],['Low','Mid','High'][i]),'','',q,`aria-pressed="${opts.quality===q}"`)).join('')}</div></div>
+      <p class="small">${t('分辨率立即生效；重新加载后应用角色纹理和抗锯齿设置。','Resolution changes now. Reload to apply the character texture and anti-aliasing settings.')}</p>
       ${toggle('music',t('背景音乐','Music'))}${toggle('sfx',t('音效和环境声','Effects & ambience'))}
       ${toggle('rearView',t('多人后视镜（按住右键）','Multiplayer rear view (hold right-click)'))}
       ${toggle('motion',t('镜头晃动与动效','Camera shake & motion'))}

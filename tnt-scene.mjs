@@ -17,13 +17,14 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const smooth=(rate,dt)=>1-Math.exp(-rate*dt);
 const rand=i=>{const s=Math.sin(i*127.1+78.233)*43758.5453;return s-Math.floor(s)};
 
-function bitmap(draw){
-  const c=document.createElement('canvas');c.width=c.height=128;
+function bitmap(draw,{atlas=false}={}){
+  const c=document.createElement('canvas');c.width=atlas?256:128;c.height=128;
   const ctx=c.getContext('2d');draw(ctx,128);
+  if(atlas){ctx.fillStyle='#fff';ctx.fillRect(128,0,128,128);}
   const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;
   return t;
 }
-function deckTexture(layer){
+function deckTexture(layer,atlas=false){
   return bitmap((g,n)=>{
     g.fillStyle='#b7b9b3';g.fillRect(0,0,n,n);
     for(let i=0;i<3600;i++){
@@ -46,7 +47,7 @@ function deckTexture(layer){
       default:for(let i=-4;i<=4;i+=4){g.moveTo(-11,i);g.bezierCurveTo(-6,i-7,4,i+7,11,i);}break;
     }
     g.stroke();g.restore();
-  });
+  },{atlas});
 }
 function crackTexture(){
   return bitmap((g,n)=>{
@@ -103,13 +104,14 @@ function tintCloth(model,hex){
 }
 
 export function createTntScene({container,localId,onError=console.warn,getVolume=()=>.65}){
+  const compact=matchMedia('(pointer: coarse)').matches||navigator.maxTouchPoints>0&&matchMedia('(hover: none)').matches;
   const world=new T.Scene(), fog=0x101b31;
   world.background=new T.Color(fog);world.fog=new T.FogExp2(fog,.016);
   const camera=new T.PerspectiveCamera(60,1,.09,135);
-  const renderer=new T.WebGLRenderer({antialias:devicePixelRatio<2.25,powerPreference:'high-performance',alpha:false});
+  const renderer=new T.WebGLRenderer({antialias:!compact&&devicePixelRatio<2.25,powerPreference:'high-performance',alpha:false});
   renderer.setClearColor(fog);
   renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure=1.16;renderer.shadowMap.enabled=!matchMedia('(pointer: coarse)').matches;
+  renderer.toneMappingExposure=1.16;renderer.shadowMap.enabled=!compact;
   renderer.shadowMap.type=T.PCFShadowMap;
   Object.assign(renderer.domElement.style,{position:'absolute',inset:'0',width:'100%',height:'100%',display:'block',touchAction:'none'});
   renderer.domElement.setAttribute('aria-hidden','true');container.append(renderer.domElement);
@@ -131,11 +133,37 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
 
   const disposables=new Set();
   const own=o=>{disposables.add(o);return o;};
-  let viewport=[0,0,0], disposed=false;
+  let viewport=[0,0,0],disposed=false,lastRender=0,resizePending=true;
+  let viewportWidth=0,viewportHeight=0;
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(()=>{resizePending=true;}):null;
+  observer?.observe(container);
+  const tiers=[.70,.81,.93,1.04,1.16];
+  let tier=navigator.deviceMemory&&navigator.deviceMemory<=2?1:2;
+  let windowStart=0,samples=0,slowFrames=0,stableWindows=0;
+  function adapt(now){
+    const gap=now-lastRender;lastRender=now;
+    if(!compact)return;
+    // Ignore background/suspend and browser stalls, not sustained low FPS.
+    if(!windowStart||gap>240||document.hidden){
+      windowStart=now;samples=slowFrames=stableWindows=0;return;
+    }
+    if(gap>=5){samples++;if(gap>25)slowFrames++;}
+    if(now-windowStart<1450)return;
+    if(samples>=7){
+      const fraction=slowFrames/samples;
+      if(fraction>.32){tier=Math.max(0,tier-1);stableWindows=0;}
+      else if(fraction<.07&&++stableWindows>=3){tier=Math.min(tiers.length-1,tier+1);stableWindows=0;}
+      else if(fraction>=.07)stableWindows=0;
+    }
+    windowStart=now;samples=slowFrames=0;
+  }
   const updateViewport=()=>{
-    const width=container.clientWidth,height=container.clientHeight;
+    if(resizePending||!observer){
+      viewportWidth=container.clientWidth;viewportHeight=container.clientHeight;resizePending=false;
+    }
+    const width=viewportWidth,height=viewportHeight;
     if(!width||!height)return false;
-    const density=Math.min(devicePixelRatio||1,(width*height>1500000||matchMedia('(pointer: coarse)').matches)?1.35:1.7);
+    const density=Math.min(devicePixelRatio||1,compact?tiers[tier]:width*height>1500000?1.35:1.7);
     if(viewport[0]!==width||viewport[1]!==height||viewport[2]!==density){
       viewport=[width,height,density];renderer.setPixelRatio(density);renderer.setSize(width,height,false);
       camera.aspect=width/height;camera.fov=camera.aspect<.85?69:57;camera.updateProjectionMatrix();
@@ -144,46 +172,73 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
   };
 
   const plank=own(new T.BoxGeometry(CELL*.95,.32,CELL*.95,1,1,1));
-  const anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+  const compactPlank=compact?own(plank.clone()):null;
+  if(compactPlank){
+    const {uv,position}=compactPlank.attributes,index=compactPlank.index;
+    const rgb=new Float32Array(position.count*3);
+    for(let n=0;n<compactPlank.groups.length;n++){
+      const g=compactPlank.groups[n],top=n===2,shade=top?1:n===3?.57:.43;
+      const seen=new Set();
+      for(let j=g.start;j<g.start+g.count;j++){
+        const vertex=index.getX(j);if(seen.has(vertex))continue;seen.add(vertex);
+        rgb.fill(shade,vertex*3,vertex*3+3);
+        uv.setX(vertex,top?.489*uv.getX(vertex)+.005:.75);
+      }
+    }
+    compactPlank.setAttribute('color',new T.BufferAttribute(rgb,3));compactPlank.clearGroups();
+  }
+  const anisotropy=Math.min(compact?2:8,renderer.capabilities.getMaxAnisotropy());
   const crack=own(crackTexture());crack.anisotropy=anisotropy;
   const shadowTex=own(contactTexture());
-  const boards=[], cracks=[], extra=new T.Group();
+  const boards=[], boardSlots=[], cracks=[], extra=new T.Group();
   const crackPlane=own(new T.PlaneGeometry(CELL*.889,CELL*.889).rotateX(-Math.PI/2));
   const crackMat=own(new T.MeshBasicMaterial({map:crack,transparent:true,alphaTest:.15,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
-  const matrix=new T.Matrix4(), zero=new T.Matrix4().makeScale(0,0,0), tone=new T.Color();
+  const matrix=new T.Matrix4(), tone=new T.Color();
   const activeBreaks=new Map(), pendingBreaks=new Set(), cells=Array.from({length:TOTAL},(_,i)=>tilePosition(i));
   const colors=[];
+  function writeSlot(mesh,k,i){
+    const {x,y,z,row,col}=cells[i];
+    const subtle=.82+rand(i)*.22+(row===col?.055:0);
+    mesh.setMatrixAt(k,matrix.makeTranslation(x,y-.16,z));
+    mesh.setColorAt(k,tone.setRGB(subtle,subtle,subtle));
+    mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;
+  }
   const setTile=(i,exists)=>{
-    const p=cells[i], mesh=boards[p.layer], k=i%AREA;
-    mesh.setMatrixAt(k,exists?matrix.makeTranslation(p.x,p.y-.16,p.z):zero);
-    mesh.instanceMatrix.needsUpdate=true;
+    const {layer}=cells[i],mesh=boards[layer],{slotOf,tileAt}=boardSlots[layer],j=i%AREA,k=slotOf[j];
+    if(exists&&k<0){
+      const next=mesh.count++;slotOf[j]=next;tileAt[next]=i;writeSlot(mesh,next,i);
+    }else if(!exists&&k>=0){
+      const last=--mesh.count;
+      if(k<last){const swap=tileAt[last];tileAt[k]=swap;slotOf[swap%AREA]=k;writeSlot(mesh,k,swap);}
+      slotOf[j]=-1;
+    }
   };
 
   for(let l=0;l<LAYERS;l++){
-    const map=own(deckTexture(l));map.anisotropy=anisotropy;
-    const top=own(new T.MeshStandardMaterial({color:TOPS[l],map,roughness:[.87,.52,.72,.78,.58][l],metalness:[.08,.24,.3,.12,.39][l]}));
+    const map=own(deckTexture(l,compact));map.anisotropy=anisotropy;
+    const top=own(compact?new T.MeshLambertMaterial({color:TOPS[l],map,vertexColors:true}):new T.MeshStandardMaterial({color:TOPS[l],map,roughness:[.87,.52,.72,.78,.58][l],metalness:[.08,.24,.3,.12,.39][l]}));
     const side=own(new T.MeshStandardMaterial({color:SIDES[l],roughness:.64,metalness:.32}));
     const glow=own(new T.MeshBasicMaterial({color:GLOWS[l],toneMapped:false}));
     const underside=own(new T.MeshStandardMaterial({color:SIDES[l],emissive:SIDES[l],emissiveIntensity:.39,roughness:.7}));
-    const mesh=own(new T.InstancedMesh(plank,[side,side,top,underside,side,side],AREA));
+    const mesh=own(new T.InstancedMesh(compactPlank||plank,compact?top:[side,side,top,underside,side,side],AREA));
     mesh.name='TNT deck '+(l+1);mesh.receiveShadow=true;mesh.frustumCulled=false;
+    mesh.count=0;
     const c=own(new T.InstancedMesh(crackPlane,crackMat,AREA));c.count=0;c.frustumCulled=false;
     c.renderOrder=3;
-    boards.push(mesh);cracks.push(c);world.add(mesh,c);
-    for(let j=0;j<AREA;j++){
-      const i=l*AREA+j, p=cells[i];
-      const subtle=.82+rand(i)*.22+(p.row===p.col?.055:0);
-      mesh.setColorAt(j,tone.setRGB(subtle,subtle,subtle));setTile(i,true);
-    }
+    boards.push(mesh);boardSlots.push({tileAt:new Int16Array(AREA),slotOf:new Int16Array(AREA).fill(-1)});
+    cracks.push(c);world.add(mesh,c);
+    for(let j=0;j<AREA;j++)setTile(l*AREA+j,true);
     const band=new T.Group();band.position.y=-l*DROP;
     const rail=own(new T.BoxGeometry(SIZE*CELL+3.6,.12,.33));
     const beam=own(new T.BoxGeometry(SIZE*CELL+3.6,.58,.52));
-    for(let k=0;k<4;k++){
-      const turn=k*Math.PI/2;
-      for(const [shape,material,y] of [[rail,glow,-.24],[beam,side,-.59]]){
-        const strut=new T.Mesh(shape,material);strut.rotation.y=turn;
-        strut.position.set(Math.sin(turn)*(HALF+1.75),y,Math.cos(turn)*(HALF+1.75));band.add(strut);
+    for(const [shape,material,y] of [[rail,glow,-.24],[beam,side,-.59]]){
+      const struts=own(new T.InstancedMesh(shape,material,4));
+      for(let k=0;k<4;k++){
+        const turn=k*Math.PI/2;
+        matrix.makeRotationY(turn).setPosition(Math.sin(turn)*(HALF+1.75),y,Math.cos(turn)*(HALF+1.75));
+        struts.setMatrixAt(k,matrix);
       }
+      band.add(struts);
     }
     extra.add(band);colors.push({top,side,glow});
   }
@@ -202,7 +257,13 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
   const skyMat=own(new T.ShaderMaterial({
     side:T.BackSide,depthWrite:false,
     vertexShader:`varying vec3 ray; void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-    fragmentShader:`varying vec3 ray;
+    fragmentShader:compact?`varying vec3 ray;
+      void main(){
+        vec3 d=normalize(ray);
+        vec3 color=mix(vec3(.21,.27,.43),vec3(.023,.037,.087),smoothstep(-.65,.9,d.y));
+        float glow=max(0.,-d.z)*(1.-smoothstep(0.,.48,abs(d.y+.055)));
+        gl_FragColor=vec4(color+glow*glow*vec3(.25,.105,.018),1.);
+      }`:`varying vec3 ray;
       float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
       void main(){
         vec3 d=normalize(ray);
@@ -226,8 +287,9 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
   }
   world.add(spires);
 
-  const fragmentsGeo=own(new T.BoxGeometry(1,1,1)), fragmentsMat=own(new T.MeshStandardMaterial({roughness:.78,metalness:.12}));
-  const fragments=own(new T.InstancedMesh(fragmentsGeo,fragmentsMat,224));fragments.frustumCulled=false;fragments.count=0;world.add(fragments);
+  const fragmentsGeo=own(new T.BoxGeometry(1,1,1)),fragmentsMat=own(compact?new T.MeshLambertMaterial():new T.MeshStandardMaterial({roughness:.78,metalness:.12}));
+  const particleBudget=compact?104:224,fragments=own(new T.InstancedMesh(fragmentsGeo,fragmentsMat,particleBudget));
+  fragments.frustumCulled=false;fragments.count=0;world.add(fragments);
   const shard=new T.Object3D(), debris=[];
   let audio, audioOut, noise;
   function unlock() {
@@ -265,6 +327,17 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
   }
 
   const loader=new GLTFLoader(), cache=new Map(), avatars=new Map(), loaderAbort=new AbortController();
+  const liteMats=new Map(),viewFrustum=new T.Frustum(),viewProjection=new T.Matrix4(),bodyBounds=new T.Sphere(new T.Vector3(),2.08);
+  function lightMaterial(source){
+    if(!liteMats.has(source)){
+      if(source.map)source.map.anisotropy=Math.min(2,anisotropy);
+      const material=own(new T.MeshLambertMaterial({map:source.map,color:source.color,
+        transparent:source.transparent,alphaTest:source.alphaTest,opacity:source.opacity,
+        side:source.side,vertexColors:source.vertexColors}));
+      liteMats.set(source,material);
+    }
+    return liteMats.get(source);
+  }
   const confirmedAssets=new Set();
   function freeAsset(asset){
     asset.scene.traverse(o=>{
@@ -280,10 +353,12 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
   function fetchModel(id){
     if(!cache.has(id)){
       const version={rehan2:'armreview25',rehan3:'sleeves1',rehan1:'rig2'}[id]||'tnt1';
-      const path=new URL('./assets/characters/'+id+'.glb?v='+version,import.meta.url);
-      cache.set(id,fetch(path,{signal:loaderAbort.signal}).then(r=>{
+      const full=new URL('./assets/characters/'+id+'.glb?v='+version,import.meta.url);
+      const lite=new URL('./assets/characters/lite/'+id+'.glb?v=tnt-lite28',import.meta.url);
+      const load=path=>fetch(path,{signal:loaderAbort.signal}).then(r=>{
         if(!r.ok)throw Error('Unable to load TNT Run character: '+id);return r.arrayBuffer();
-      }).then(b=>loader.parseAsync(b,new URL('.',path).href)).then(a=>{
+      }).then(b=>loader.parseAsync(b,new URL('.',path).href));
+      cache.set(id,(compact?load(lite).catch(error=>{if(loaderAbort.signal.aborted)throw error;return load(full);}):load(full)).then(a=>{
         if(disposed){freeAsset(a);throw Error('TNT scene closed');}
         confirmedAssets.add(a);return a;
       }));
@@ -314,7 +389,10 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
       if(disposed||avatars.get(p.id)!==a)return;
       const model=cloneRig(asset.scene);
       model.traverse(o=>{
-        if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(o.isSkinnedMesh)o.frustumCulled=false;}
+        if(o.isMesh){
+          o.castShadow=!compact;o.receiveShadow=!compact;if(o.isSkinnedMesh)o.frustumCulled=false;
+          if(compact)o.material=Array.isArray(o.material)?o.material.map(lightMaterial):lightMaterial(o.material);
+        }
       });
       body.add(model);a.model=model;a.dyed=tintCloth(model,TINT[p.skin]);a.mixer=new T.AnimationMixer(model);
       a.actions=Object.fromEntries(asset.animations.map(clip=>[clip.name,a.mixer.clipAction(clip)]));
@@ -416,7 +494,8 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
     a.body.rotation.y+=angle(a.body.rotation.y,facing)*smooth(13,dt);
     const age=performance.now()-a.seen;
     const falling=!p.grounded&&(p.vy||0)<-.7;
-    pose(a,age>575?(p.grounded?'Idle':'Fall'):!p.grounded?(falling?'Fall':'Jump'):speed>.15?'Run':'Idle',dt,speed);
+    a.poseKey=age>575?(p.grounded?'Idle':'Fall'):!p.grounded?(falling?'Fall':'Jump'):speed>.15?'Run':'Idle';
+    a.poseSpeed=speed;
     a.body.visible=!!p.alive;
     // Decal stays wholly above a solid square, never floating at a missing
     // tile edge. Directional shadows retain physically meaningful coverage.
@@ -443,10 +522,13 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
     return 1;
   }
   function render(yaw=0,pitch=.27,dt=.016,input){
-    if(disposed||!latest||!updateViewport())return;
+    if(disposed||!latest)return;
+    const now=performance.now();adapt(now);
+    if(!updateViewport())return;
     dt=clamp(dt,0,.05);
-    const now=performance.now(), server=serverClock+clamp(now-arrived,0,500);
-    for(const a of avatars.values())interpolate(a,server,dt,input&&{...input,yaw});
+    const server=serverClock+clamp(now-arrived,0,500);
+    const control=input&&{...input,yaw};
+    for(const a of avatars.values())interpolate(a,server,dt,control);
     const target=actorFor(latest);
     if(target){
       labelPoint.copy(target.point);labelPoint.y+=1.05;
@@ -493,6 +575,21 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
     }
     camera.position.copy(focus).add(boom);camera.lookAt(focus);sky.position.copy(camera.position);
     if(sun.castShadow){sun.target.position.copy(aim);sun.position.copy(aim).add(labelPoint.set(8,22,-14));}
+    if(compact){
+      camera.updateMatrixWorld();
+      viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    }
+    for(const a of avatars.values()){
+      if(!a.body.visible)continue;
+      if(compact){
+        bodyBounds.center.copy(a.point);bodyBounds.center.y+=.98;
+        if(a!==target&&!viewFrustum.intersectsSphere(bodyBounds)){
+          a.body.visible=a.shadow.visible=false;
+          continue;
+        }
+      }
+      pose(a,a.poseKey,dt,a.poseSpeed);
+    }
     const counts=Array(LAYERS).fill(0);
     for(const i of pendingBreaks){
       const b=activeBreaks.get(i),p=cells[i];
@@ -511,7 +608,7 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
       if(t>.7){debris.splice(j,1);continue;}
       if(t<0)continue;
       const p=effect.p;
-      for(let k=0;k<8&&n<224;k++){
+      for(let k=0;k<(compact?5:8)&&n<particleBudget;k++){
         const root=effect.i*11+k, d=rand(root*2)*Math.PI*2, radius=.18+rand(root*3)*.6;
         const s=.075+rand(root*4)*.25;
         shard.position.set(p.x+Math.sin(d)*(radius+t*.9),p.y+.03+t*(.7+rand(root)*.6)-8*t*t,p.z+Math.cos(d)*(radius+t*.95));
@@ -531,16 +628,22 @@ export function createTntScene({container,localId,onError=console.warn,getVolume
       v.project(camera);
       const visible=front&&v.z<1&&Math.abs(v.x)<.97&&Math.abs(v.y)<.97;
       a.label.hidden=!visible;
-      if(visible)a.label.style.transform='translate3d('+((v.x+1)*viewport[0]*.5).toFixed(1)+'px,'+((1-v.y)*viewport[1]*.5).toFixed(1)+'px,0) translate(-50%,-100%)';
+      if(visible){
+        const px=Math.round((v.x+1)*viewport[0]*.5),py=Math.round((1-v.y)*viewport[1]*.5);
+        if(a.labelX!==px||a.labelY!==py){
+          a.labelX=px;a.labelY=py;
+          a.label.style.transform='translate3d('+px+'px,'+py+'px,0) translate(-50%,-100%)';
+        }
+      }
     }
   }
 
   function dispose(){
-    if(disposed)return;disposed=true;loaderAbort.abort();
+    if(disposed)return;disposed=true;loaderAbort.abort();observer?.disconnect();
     if(audio&&audio.state!=='closed')audio.close().catch(()=>{});
     for(const a of avatars.values())removeAvatar(a);
     for(const a of confirmedAssets)freeAsset(a);
-    confirmedAssets.clear();avatars.clear();world.clear();
+    confirmedAssets.clear();avatars.clear();liteMats.clear();world.clear();
     sun.shadow.dispose();
     for(const o of disposables)o.dispose();
     renderer.domElement.removeEventListener('webglcontextlost',lostContext);

@@ -24,7 +24,7 @@ export function createTnt({lang,onBack,getVolume,qa=false}){
  const serverTime=()=>clockAnchor+(performance.now()-perfAnchor);
  function provision(){
   if(document.querySelector('link[data-tnt-css]'))return;
-  const link=el('link');link.dataset.tntCss='1';link.rel='stylesheet';link.href=new URL('./tnt.css?v=27',import.meta.url);document.head.append(link);
+  const link=el('link');link.dataset.tntCss='1';link.rel='stylesheet';link.href=new URL('./tnt.css?v=29',import.meta.url);document.head.append(link);
  }
  function status(key){return ({
   not_found:t('Room not found. Check the code.','找不到房间，请检查房间码。'),
@@ -183,7 +183,7 @@ export function createTnt({lang,onBack,getVolume,qa=false}){
   game.hidden=false;dialog.close();lobbyPhase='';fillGame();game.dataset.touch=String(touchMode);stage.focus({preventScroll:true});
   const renderEpoch=++viewRequest;lastFrame=0;raf=requestAnimationFrame(frame);
   try{
-   const {createTntScene}=await import('./tnt-scene.mjs?v=28');
+   const {createTntScene}=await import('./tnt-scene.mjs?v=29');
    if(renderEpoch!==viewRequest||!opened||game.hidden)return;
    scene=createTntScene({container:stage,localId:seat?.seatId,getVolume,onError:()=>{error=t('Cannot render the arena on this device.','这台设备无法渲染赛场。')}});
    if(room?.match)scene.update({...room.match,tiles:[...tiles.values()]});
@@ -310,5 +310,5 @@ export function createTnt({lang,onBack,getVolume,qa=false}){
   }catch{}
  }
  if(qa)Object.defineProperty(window,'__tnt',{get:()=>room?structuredClone({room,local:local(),seatId:seat?.seatId,phase:room.match?.phase,snapshot:room.match?{...room.match,tiles:[...tiles.values()]}:null,yaw,pitch,playing:!!isPlaying(),controls:{touchMode,keys:[...keys],stick:sticks.id!==undefined,drag:drag.id!==undefined,jumpCount},visible:!game.hidden}):null});
- return {open,get playing(){return !game.hidden},boot(){if(new URL(location.href).searchParams.has('tnt'))open()}};
+ return {open,get opened(){return opened},get playing(){return !game.hidden},boot(){if(new URL(location.href).searchParams.has('tnt'))open()}};
 }
