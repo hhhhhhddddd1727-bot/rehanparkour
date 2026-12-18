@@ -975,6 +975,16 @@ export async function createView(canvas,quality='high'){
         }
         p1?.pose('Idle',dt);
         if(menuBoss&&!crouch)p2?.pose('Idle',dt);
+      } else if(end&&s.endReason==='precision-fall'){
+        const t=s.endTime;
+        lift=s.jumpHeight-Math.min(12,10*t*t);
+        place(a,at,0,lift,-.9*Math.min(t,1));
+        place(b,bt,0,0,0);
+        place(cameraPos,at,portrait?1.2:2.3,2.4,portrait?5.6:5);
+        place(focus,at,0,Math.max(-1.6,.75+lift*.44),-.8);
+        tiltA=motion?.42*smooth(t/.45):0;
+        p1?.pose('Fall',dt,1.25);
+        if(p2)p2.root.visible=false;
       } else if(end){
         // A sports-comedy victory lift staged to the animations' contact frames.
         const t=s.endTime,lunge=smooth((t-.06)/.51),liftBeat=smooth((t-.85)/.50);
@@ -1118,8 +1128,8 @@ export async function createView(canvas,quality='high'){
       if(shopping)place(origin,{x:a.x,y:a.y,z:a.z,yaw:ya},.26,1.89,-1.84);
       fill.position.copy(origin);fill.intensity=shopping?9.4:menu?8.2:end?7.25:4.75;
       trail.frame(s,a,b,groundA,groundB,menu,at,lift,quality,time);
-      const runnerGround=menu||hasPrecisionDeck(track,s.distance,s.x||0);
-      const chaserGround=menu||hasPrecisionDeck(track,s.bossDistance,s.bossX||0);
+      const runnerGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.distance,s.x||0);
+      const chaserGround=menu||s.endReason!=='precision-fall'&&hasPrecisionDeck(track,s.bossDistance,s.bossX||0);
       trail.shadows[0].visible=runnerGround;
       trail.aura.visible&&=runnerGround;
       trail.dust.visible&&=runnerGround;

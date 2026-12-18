@@ -1,6 +1,7 @@
 // Frame-rate independent, deterministic pursuit. Rendering never decides a hit.
 import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mjs';
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
+import {hasPrecisionDeck} from './precision-render.mjs?v=26';
 
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
@@ -42,7 +43,7 @@ class Pursuit {
     s.track.ensure(s.distance);
     s.theme=s.track.themeAt(s.distance);
     s.coinGoal=s.level?Math.ceil(.6*(s.track.totalCoins??s.track.coins??s.track.rows.filter(r=>r.type==='coin').length)):Infinity;
-    s.status='running';s.endTime=0;s.stars=0;
+    s.status='running';s.endTime=0;s.stars=0;s.endReason=null;
     s.time=cp?.time??0;s.coins=cp?.coins??0;
     s.score=cp?.score??0;s._bonus=cp?.bonus??0;
     s.hits=cp?.hits??0;
@@ -195,6 +196,7 @@ class Pursuit {
       const p=s.jump/JUMP;
       s.jumpHeight=1.5*4*p*(1-p);
       if(!s.jump){
+        if(!hasPrecisionDeck(s.track,s.distance,s.x)){s._fallPrecision();return;}
         if(s._drop){s._drop=false;s.input('slide')}
         else if(s._buffer>0)s.input('jump');
       }
@@ -239,8 +241,11 @@ class Pursuit {
     // Swept longitudinal crossing, not a frame overlap; each row resolves once.
     for(const r of s.track.rows){
       if(r.d>s.distance+1e-8)break;
-      if(!r.done){r.done=true;s._cross(r)}
+      if(!r.done){r.done=true;s._cross(r);if(s.status!=='running')break;}
     }
+    // Shared platform footprint: grounding in a gap or off the narrow landing is fatal.
+    if(s.status==='running'&&hasGround(s)&&!hasPrecisionDeck(s.track,s.distance,s.x))s._fallPrecision();
+    if(s.status!=='running'){s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;return;}
     if(!s.race)updateEncounters(s);
     s.score=Math.floor(s.distance*10)+s.coins*25+s._bonus;
     if(s.distance>=s.length){
@@ -296,19 +301,24 @@ class Pursuit {
     if(!s.armor)s._relief+=s.final>0?.24:s.raceRuleset===3?.54-.21*hardRaceRamp(s.distance):s.raceRuleset===2 ? .62-.23*raceRamp(s.distance) : .62;
     s._emit('clear',near?{kind,near:true}:{kind});
   }
+  _fallPrecision(){
+    this.status='caught';this.endReason='precision-fall';this.warning=null;
+    this._precision=null;this.spin=0;this.hits++;
+    this._emit('caught',{kind:'precision-fall'});
+  }
   _cross(r){
     const s=this,t=r.type;
     if(t==='precision'){
       const p=r.precision,ok=s.jumpHeight>.07&&Math.abs(s.x-2*p.from)<.76;
       s._precision={course:p,ok,shifted:!p.dir,spinAt:0};
-      if(!ok)s._hit('precision');
+      if(!ok)s._fallPrecision();
       return;
     }
     if(t==='precisionLand'){
       const p=r.precision,a=s._precision;
       const landed=a?.ok&&a.shifted&&s.jumpHeight>.07&&Math.abs(s.x-2*p.to)<=p.width/2-.23;
       if(landed)s._clear('precision',Math.abs(s.x-2*p.to)>.28);
-      else if(a?.ok)s._hit('precision');
+      else s._fallPrecision();
       s._precision=null;s.spin=0;return;
     }
     if(t==='raceGem'){

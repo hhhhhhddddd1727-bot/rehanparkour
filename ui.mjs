@@ -373,7 +373,8 @@ export function createUI(callbacks){
     const first=won&&current<LEVELS.length?BTN('next',t('下一关','Next stage'),'cta gold','arrow'):fromCp?
       BTN('retry',t(`从 ${number(s.checkpoint)} 米续关`,`Resume at ${number(s.checkpoint)} m`),'cta gold','checkpoint'):
       BTN('restart',t('再跑一次','Run again'),'cta gold','retry');
-    panel('results',won?(current===LEVELS.length?t('逃出生天','Escape complete'):t('顺利通关','Stage clear')):t('被 Jayden 逮住了','Caught by Jayden'),
+    const fell=s.endReason==='precision-fall';
+    panel('results',fell?t('\u6389\u4e0b\u5e73\u53f0','Fell off the platform'):won?(current===LEVELS.length?t('逃出生天','Escape complete'):t('顺利通关','Stage clear')):t('被 Jayden 逮住了','Caught by Jayden'),
       `<div class="result">
        <p class="course">${title(current)}${best?` &nbsp; / &nbsp; <b>${t('新纪录','Personal best')}</b>`:''}</p>
        ${won?stars(r.stars):''}
