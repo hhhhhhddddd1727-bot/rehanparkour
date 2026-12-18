@@ -1,8 +1,8 @@
-import {DUEL_HP,RUNNER_HP} from './citadel-duel.mjs?v=38';
+import {DUEL_HP,RUNNER_HP} from './citadel-duel.mjs?v=39';
 import {bossTouchKeys,touchMode,touchDefaults,readTouchLayouts,moveTouch,touchCenter,positionTouch} from './touch-layout.mjs?v=swipe24';
 import {createWallet,skins,skinById} from './skins.mjs';
 import {LEVELS} from './levels.mjs';
-import {createAudio} from './audio.mjs';
+import {createAudio} from './audio.mjs?v=39';
 
 const SAVE='syh.runner.v1', pad=n=>String(n).padStart(2,'0');
 const integer=v=>Number.isFinite(v)?Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(v))):0;
@@ -582,7 +582,7 @@ export function createUI(callbacks){
     if(screen!=='running'||!active)return;
     sim=s;const el=elements;
     if(s.nearMissUntil>s.time+.221)s.nearMissUntil=0;
-    audio.environment(s.theme,s.gap,s.distance);
+    audio.environment(s.theme,s.gap,s.distance,s.level===16?(s.bout?(s.bout.phase===3?3:2):1):0);
     updateText(el.dist,number(s.distance));updateText(el.pts,number(s.score));
     updateText(el.currency,number(s.coins));updateText(el.gap,Math.max(0,s.gap).toFixed(1)+' m');
     el.lead.style.width=pct(s.gap/8);el.pursuit.classList.toggle('close',s.gap<2.8);

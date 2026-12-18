@@ -3,7 +3,7 @@
 export function createAudio(settings){
   let ctx, master, musicBus, fxBus, ambientBus, air, bed, filters, beat=0, next=0;
   let foot=0, distance=0, roomSend, fallsLevel;
-  let scene='menu', level=1, pursuit=8, timer=null, stopped=false;
+  let scene='menu', level=1, citadel=0, pursuit=8, timer=null, stopped=false;
   const note=n=>440*Math.pow(2,(n-69)/12);
   const step=[0,2,4,7,9,12,14,16];
   const motif=[2,-1,3,4,-1,-1,5,4, 2,-1,1,0,1,-1,-1,-1,
@@ -38,14 +38,46 @@ export function createAudio(settings){
     tone(t,hz*2.012,amp*.23,d*.57,'sine',hz*2,bus);
     tone(t+.018,hz*.997,amp*.12,d*.87,'sine',hz*.997,bus);
   }
+  // Citadel suite: D minor procession, then a 6/8 siege ostinato.
+  const citadelMotif=[
+    [[0,50],[3,53],[6,57],[10,56],[12,53],[16,48],[19,53],[22,55],[27,49]],
+    [[0,50],[2,57],[4,53],[7,56],[9,55],[12,50],[14,57],[16,58],[19,56],[21,52]],
+    [[0,62],[2,69],[4,65],[6,68],[7,65],[9,61],[12,62],[14,70],[16,69],[18,68],[21,64],[23,61]]
+  ];
+  function citadelScore(t,beat,d,act){
+    const span=act===1?32:24,i=beat%span, heavy=act>1;
+    const root=(act===1?[38,34,41,37][Math.floor(i/8)]:[38,37,34,36][Math.floor(i/6)]);
+    const f=note(root),cadence=heavy?6:8;
+    if(i%cadence===0){
+      tone(t,f*.5,.22,d*5,'triangle',f*.5,musicBus,.06);
+      tone(t,f,.095,d*5,'triangle',f*.998,musicBus,.09);
+      tone(t,f*1.5,.07,d*5,'sine',f*1.503,musicBus,.15);
+      tone(t+.04,note(root+15),.034,d*5,'triangle',note(root+15),musicBus,.14);
+    }
+    if((heavy?[0,3,6,9,12,15,18,21]:[0,6,16,21]).includes(i)){
+      const accent=i%cadence===0;
+      drum(t,accent?.36:.19,musicBus);
+      if(heavy&&!accent)noise(t,720,.066,.19,musicBus,.71);
+    }
+    if(heavy&&i%3===2)noise(t,act===3?2500:1650,.048,.085,musicBus,2.0);
+    const entry=citadelMotif[act-1].find(([index])=>index===i);
+    if(entry){
+      const hz=note(entry[1]);
+      tone(t,hz,heavy?.094:.077,d*(heavy?2.05:4.3),'triangle',hz,musicBus,.027);
+      tone(t+.013,hz*1.498,.024,d*2.7,'sine',hz*1.498,musicBus,.048);
+      if(!heavy||i%6===0)chime(t,entry[1]+12,d*3.2,.027,musicBus);
+    }
+  }
   function tick(){
     if(!ctx || ctx.state!=='running' || stopped || scene==='paused')return;
     const t=ctx.currentTime;
     if(next<t)next=t+.02;
     while(next<t+.135){
       const i=beat%32, run=scene==='running', base=roots[level]||50;
-      const mood=run ? 122+level*2+(pursuit<3?10:0) : 85, d=30/mood;
-      if(settings.music){
+      const act=run?citadel:0;
+      const mood=act?[0,94,133,146][act]:run?122+level*2+(pursuit<3?10:0):85, d=30/mood;
+      if(settings.music&&act)citadelScore(next,beat,d,act);
+      else if(settings.music){
         if(!(i%4)){
           const a=base+[0,-5,-3,-7][Math.floor(i/8)];
           tone(next,note(a-12),.16,d*5,'triangle',note(a-12),musicBus,.035);
@@ -111,7 +143,7 @@ export function createAudio(settings){
         }
         if(level>=5 && i%5===0)noise(next,240,.15,.51,ambientBus);
       }
-      next+=d;beat=(beat+1)%64;
+      next+=d;beat=(beat+1)%(act>1?48:64);
     }
   }
   function sync(){
@@ -222,11 +254,15 @@ export function createAudio(settings){
   return {
     unlock, play, sync,
     state(screen){if(scene!==screen){scene=screen;sync()}},
-    environment(theme,gap,metres=0){
+    environment(theme,gap,metres=0,citadelAct=0){
       pursuit=gap;distance=metres;
+      if(citadelAct!==citadel){
+        citadel=citadelAct;
+        if(citadel){beat=0;if(ctx)next=Math.max(next,ctx.currentTime+.025);}
+      }
       if(theme!==level){
         level=theme;sync();
-        if(ctx&&scene==='running'&&settings.music){
+        if(ctx&&scene==='running'&&settings.music&&!citadel){
           const t=ctx.currentTime, f=note(roots[level]||50);
           tone(t,f*.5,.071,2.2,'triangle',f*.5,musicBus,.31);
           tone(t,f*1.5,.046,1.75,'sine',f*1.5,musicBus,.24);

@@ -3,7 +3,7 @@ import {resetEncounters,checkpointEvents,updateEncounters} from './encounters.mj
 import {createTrack,LEVELS} from './levels.mjs?v=challenge25';
 import {hasPrecisionDeck,precisionSurface} from './precision-render.mjs?v=31';
 
-import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,tickDuel} from './citadel-duel.mjs?v=38';
+import {CITADEL_LEVEL,CITADEL_RUNOUT,beginDuel,tickDuel} from './citadel-duel.mjs?v=39';
 const STEP=1/120;
 const JUMP=.84, SLIDE=.69, LANE=.20;
 const BOSS_LEVELS=new Set([6,16]);

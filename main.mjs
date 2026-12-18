@@ -1,7 +1,7 @@
 import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
-import {createSim} from './sim.mjs?v=38';
-import {createUI} from './ui.mjs?v=38';
+import {createSim} from './sim.mjs?v=39';
+import {createUI} from './ui.mjs?v=39';
 import {createRace} from './race.mjs?v=27';
 import {createTnt} from './tnt.mjs?v=36';
 import {createRaceFX} from './race-fx.mjs';
@@ -263,7 +263,7 @@ let runnerBoot;
 function bootRunner(){
   return runnerBoot??=(async()=>{
     try{
-      const {createView}=await import('./scene.mjs?v=38');
+      const {createView}=await import('./scene.mjs?v=39');
       view=await createView(canvas,ui.settings.quality);
       view.setMotion?.(ui.settings.motion);view.setSkin(ui.equipped);
       if(!qa&&view.assetsReady){

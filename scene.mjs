@@ -1097,12 +1097,12 @@ export async function createView(canvas,quality='high'){
         }
         const intro=duel.state==='arrival'?(1-smooth(q))*reduced:0;
         const outro=win?smooth(q)*reduced:0;
-        const dx=(portrait?.77:2.2)+.75*intro+.69*outro-.65*titan;
+        const dx=portrait?.18+.10*s.x:2.2+.75*intro+.69*outro-.65*titan+.11*s.x;
         const jolt=reduced*Math.max(duel.flash*.23,duel.impact*.16);
-        place(cameraPos,c,dx+s.x*(portrait?.21:.11)+jolt*sin(time*58),portrait?3.5:3.42,
-          (portrait?5.40:5.75)+.74*intro+.3*titan-outro*1.3);
+        place(cameraPos,c,dx+jolt*sin(time*58),portrait?3.5:3.42,
+          (portrait?8.3:5.75)+.74*intro+.3*titan-outro*1.3);
         place(focus,c,s.x*.13,(portrait?2.13:2.48)+.40*intro+1.40*titan,-4.2-1.4*titan);
-        fov=(portrait?61:54)+6*titan;
+        fov=(portrait?72:54)+6*titan;
         groundA=c.y;groundB=bt.y;
         renderDuelFX(s,c);
       } else if(end&&s.endReason==='precision-fall'){
