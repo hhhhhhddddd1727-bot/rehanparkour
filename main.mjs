@@ -2,7 +2,7 @@ import {showLocation,hideLocation} from './location-intro.mjs';
 import {LEVELS} from './levels.mjs';
 import {createSim} from './sim.mjs?v=40';
 import {createUI} from './ui.mjs?v=40';
-import {createRace} from './race.mjs?v=27';
+import {createRace} from './race.mjs?v=41';
 import {createTnt} from './tnt.mjs?v=36';
 import {createRaceFX} from './race-fx.mjs';
 
@@ -169,7 +169,31 @@ function openTntLobby(){
   }
   tnt.open();
 }
-const race=createRace({openTnt:openTntLobby,lang:()=>ui.settings.lang,menu,ruleset:3,
+let lava;
+function openLavaLobby(){
+  const target=location.hostname==='hhhhhhddddd1727-bot.github.io'
+    ? new URL('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/')
+    : new URL(location.pathname,location.origin);
+  target.searchParams.set('lava','');
+  location.assign(target.href);
+}
+async function bootLava(){
+  if(location.hostname==='hhhhhhddddd1727-bot.github.io'){
+    location.replace('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/?lava='+encodeURIComponent(invite.get('lava')||''));
+    return;
+  }
+  try{
+    const {createLava}=await import('./lava.mjs?v=41');
+    lava=createLava({lang:()=>ui.settings.lang,onBack:()=>{race.open();void bootRunner()},getVolume:()=>ui.settings.music ? .65 : 0,qa});
+    boot.hidden=true;
+    lava.boot();
+  }catch(err){
+    console.error(err);
+    boot.hidden=false;
+    boot.textContent='岩浆攀升未能加载。请刷新重试。 | Rising Lava could not load. Refresh to retry.';
+  }
+}
+const race=createRace({openTnt:openTntLobby,openLava:openLavaLobby,lang:()=>ui.settings.lang,menu,ruleset:3,
   prepare:async(seed,skin,spawn,raceMode,raceRuleset)=>{
     // A direct TNT invite can return to the classic lobby before the runner downloads.
     await bootRunner();
@@ -192,7 +216,7 @@ window.addEventListener('resize',()=>view?.resize());
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault(); pause(); boot.hidden=false; boot.textContent='图形暂不可用 · Graphics context lost. Reload to continue.';});
 function loop(timestamp){
   const dt=prev?Math.min(.075,Math.max(0,(timestamp-prev)/1000)):0; prev=timestamp;
-  if(tnt.opened||document.hidden){requestAnimationFrame(loop);return;}
+  if(lava?.opened||tnt.opened||document.hidden){requestAnimationFrame(loop);return;}
   if(screen==='stage-loading'||screen==='stage-load-error'){
       hello.hidden=true;
     stopRear();victoryBanner.hidden=true;
@@ -281,7 +305,9 @@ function bootRunner(){
   })();
 }
 const invite=new URL(location.href).searchParams;
-if(invite.has('tnt')){
+if(invite.has('lava')){
+  void bootLava();
+}else if(invite.has('tnt')){
   if(location.hostname==='hhhhhhddddd1727-bot.github.io'){
     location.replace('https://rehanparkour.hhhhhhddddd1727.chatgpt.site/?tnt='+encodeURIComponent(invite.get('tnt')||''));
   }else{

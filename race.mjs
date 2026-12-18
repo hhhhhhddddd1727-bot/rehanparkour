@@ -1,6 +1,6 @@
 // Private Infinite Mode rooms: transient data, no campaign writes.
 import {skinById} from './skins.mjs';
-export function createRace({prepare,menu,finish,applyItem,openTnt,lang,ruleset=1}){
+export function createRace({prepare,menu,finish,applyItem,openTnt,openLava,lang,ruleset=1}){
   const t=(zh,en)=>lang()==='zh'?zh:en;
   const CODE=/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/i, LEGACY=/^[a-f0-9]{32}$/i;
   const NAME_KEY='rehanparkour.multiplayer.name.v1';
@@ -71,7 +71,7 @@ export function createRace({prepare,menu,finish,applyItem,openTnt,lang,ruleset=1
     if(seat)return;
     d.dataset.phase='setup';
     d.innerHTML=header(t('好友联机','Multiplayer'),t('和好友在同一条随机无尽赛道竞速。','Race friends on the same randomly generated endless course.'))+
-      '<nav class="race-tabs" aria-label="'+t('联机操作','Multiplayer actions')+'">'+['create','join'].map(k=>'<button type="button" data-race-kind="'+k+'" aria-pressed="'+(kind===k)+'">'+(k==='create'?t('创建房间','Create room'):t('输入房间码加入','Join by code'))+'</button>').join('')+(openTnt?button('tnt',t('TNT 逃亡','TNT Run')):'')+'</nav>'+
+      '<nav class="race-tabs" aria-label="'+t('联机操作','Multiplayer actions')+'">'+['create','join'].map(k=>'<button type="button" data-race-kind="'+k+'" aria-pressed="'+(kind===k)+'">'+(k==='create'?t('创建房间','Create room'):t('输入房间码加入','Join by code'))+'</button>').join('')+(openTnt?button('tnt',t('TNT 逃亡','TNT Run')) :'')+(openLava?button('lava',t('岩浆攀升','Rising Lava')):'')+'</nav>'+
       '<form class="race-form">'+(kind==='join'?'<label>'+t('六位房间码','Six-character room code')+
         '<input data-race-code maxlength="32" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" placeholder="ABC234" required></label>':'')+
       '<label>'+t('昵称','Nickname')+'<input data-race-name maxlength="20" autocomplete="off" placeholder="'+t('跑者','Runner')+'"></label>'+
@@ -86,6 +86,7 @@ export function createRace({prepare,menu,finish,applyItem,openTnt,lang,ruleset=1
     if(input)input.addEventListener('blur',()=>{const key=roomKey(input.value);if(key)input.value=key});
     d.querySelectorAll('[data-race-kind]').forEach(b=>b.onclick=()=>{if(!busy){if(input)invite=input.value.trim().slice(0,32);open(b.dataset.raceKind,name.value)}});
     q('leave').onclick=exit;
+    if(openLava)q('lava').onclick=()=>{if(!busy){close();void openLava()}};
     if(openTnt)q('tnt').onclick=()=>{if(!busy){close();openTnt()}};
     d.querySelector('form').onsubmit=async event=>{
       event.preventDefault();if(busy)return;
